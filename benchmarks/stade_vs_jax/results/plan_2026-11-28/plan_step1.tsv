@@ -1,0 +1,11 @@
+stade	C	transformer_block	bench_d1024_T1024	prof_adjoint
+stade	A	transformer_block	bench_d1024_T1024	prof_adjoint
+stade	C	unet2	bench_c16_n256	prof_primal,prof_adjoint
+stade	C	unet2	bench_c32_n128	prof_primal
+stade	C	unet2	bench_c64_n64	prof_primal
+stade	C	unet2	bench_c128_n32	prof_primal
+jax	J	transformer_block	bench_d1024_T1024	prof_adjoint
+jax	J	unet2	bench_c16_n256	prof_primal,prof_adjoint
+jax	J	unet2	bench_c32_n128	prof_primal
+jax	J	unet2	bench_c64_n64	prof_primal
+jax	J	unet2	bench_c128_n32	prof_primal

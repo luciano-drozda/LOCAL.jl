@@ -17,12 +17,13 @@ T_PRODUCTS = [("F1 qkv", 6.44), ("F2 scores", 2.15), ("F3 att", 2.15), ("F4 wo",
 def family(name):
     n = name
     if n.startswith("[CUDA"): return "memop"
-    if n.startswith("gpu_fill_kernel") or "gpu_fill_kernel" in n[:40]: return "fill"
-    if re.search(r"volta_|sm70_|cutlass|cublas|gemm", n, re.I): return "gemm"
-    if re.search(r"cudnn|implicit_gemm|conv", n, re.I) and "cuda_kernel_" not in n: return "conv"
+    if "gpu_fill_kernel" in n[:60]: return "fill"
+    if re.search(r"implicit_convolve|cudnn|conv", n, re.I) and "cuda_kernel_" not in n: return "conv"
+    if re.search(r"volta_|sm70_|cutlass|cublas|gemm", n, re.I) and "cuda_kernel_" not in n: return "gemm"
     if "cuda_kernel_" in n:
-        if re.search(r"_(n16|n32|m16|m32|g32)_t!", n): return "twin_small"
-        if re.search(r"_(f_t|t|t1|t2)!", n): return "twin_64"
+        base = re.sub(r"\(.*", "", n)
+        if re.search(r"_(n16|n32|m16|m32|g32)_t\d?_?$", base): return "twin_small"
+        if re.search(r"_(f_t|t|t1|t2)_?$", base): return "twin_64"
         return "plain"
     return "other"
 
@@ -51,8 +52,10 @@ def middle_call(rows):
 
 def summarize(call):
     kern = [r for r in call if family(r["name"]) != "memop"]
+    while kern and family(kern[0]["name"]) == "fill": kern = kern[1:]
+    while kern and family(kern[-1]["name"]) == "fill": kern = kern[:-1]
     tot = sum(r["dur"] for r in kern)
-    span = (max(r["start"] + r["dur"] for r in call) - min(r["start"] for r in call)) if call else 0
+    span = (max(r["start"] + r["dur"] for r in kern) - min(r["start"] for r in kern)) if kern else 0
     fam = {}
     for r in kern:
         f = family(r["name"]); a = fam.setdefault(f, [0, 0.0]); a[0] += 1; a[1] += r["dur"]
@@ -70,7 +73,7 @@ def main():
     runs = []
     for f in o.results:
         runs += json.load(open(f)).get("runs", [])
-    md = ["# Launch traces (nsys cuda_gpu_trace)", "", "Middle call of 3. Times in ms per call unless marked. idle = span - sum of kernel durations.", ""]
+    md = ["# Launch traces (nsys cuda_gpu_trace)", "", "Middle call of 3. Times in ms per call unless marked. span and idle use the kernel rows only (the memory copies of the reset are left out). idle = span - sum of kernel durations.", ""]
     rows_out = []; summ = []
     for r in runs:
         x = r.get("result") or {}
@@ -89,17 +92,20 @@ def main():
     for ro in rows_out:
         md += [f'## {ro["label"]}', ""]
         if ro["warn"]: md += [f'Warning: {ro["warn"]}', ""]
-        call = ro["launches"]; t0 = call[0]["start"]
+        call = [r for r in ro["launches"] if family(r["name"]) != "memop"]
+        while call and family(call[0]["name"]) == "fill": call = call[1:]
+        t0 = call[0]["start"]
         large = [r for r in call if family(r["name"]) in ("gemm", "twin_64", "twin_small", "conv")] if "transformer_block" in ro["label"] and ro["label"].startswith("stade") else []
         label_of = {}
-        if large and len(large) == len(T_PRODUCTS):
-            for r, (lab, gf) in zip(large, T_PRODUCTS): label_of[id(r)] = (lab, gf)
+        prods = [p for p in T_PRODUCTS if not (ro["label"].startswith("stade A") and p[0].startswith("F6"))]   # config A does not compute the primal output w2
+        if large and len(large) == len(prods):
+            for r, (lab, gf) in zip(large, prods): label_of[id(r)] = (lab, gf)
         elif large:
-            md += [f"Note: {len(large)} large launches, expected {len(T_PRODUCTS)}: no product labels.", ""]
+            md += [f"Note: {len(large)} large launches, expected {len(prods)}: no product labels.", ""]
         md += ["| # | start (us) | dur (us) | family | grid | block | product | TFLOP/s | kernel |", "|---:|---:|---:|---|---|---|---|---:|---|"]
         for i, r in enumerate(call):
             lab, gf = label_of.get(id(r), ("", None))
-            tf = f'{gf / (r["dur"] / 1e6) / 1e3:.2f}' if gf else ""
+            tf = f'{gf / (r["dur"] / 1e9) / 1e3:.2f}' if gf else ""
             md.append(f'| {i} | {(r["start"] - t0) / 1e3:.1f} | {r["dur"] / 1e3:.1f} | {family(r["name"])} | {r["grid"]} | {r["block"]} | {lab} | {tf} | {short(r["name"]).replace("|", "/")} |')
         md.append("")
     open(os.path.join(o.out, "TRACE.md"), "w").write("\n".join(md))
@@ -107,4 +113,5 @@ def main():
     print("wrote", os.path.join(o.out, "TRACE.md"), len(rows_out), "runs")
 
 
-main()
+if __name__ == "__main__":
+    main()
