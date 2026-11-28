@@ -36,7 +36,7 @@ Times are kernel durations under the profiler, so they differ a little from the 
 | zero-fills of the three repeats | 204 | 204 | - |
 | other kernels | 2626 | 2585 | 2431 |
 
-(STADE C has 12 dense products once each in the table above only because F6 is counted apart. JAX launches 11 dense and 6 batched attention products: the minimal set, so JAX does not repeat any product.)
+STADE launches 11 dense products once each (F6 and A3 are counted apart). JAX launches 11 dense and 6 batched attention products. This is the minimal set, so JAX shows no repeated product.
 
 Gap of STADE A to JAX: 4567 us. Parts:
 
@@ -76,11 +76,11 @@ Per-layer rows are in `UNET2_LAYERS.md`.
 ### Findings
 
 - The device runs the STADE primal without a gap: the 13 launches take 2604 us and the span is 2616 us at c16_n256 (12 us idle). The kernel sum is close to the benchmark timer (2.52 ms).
-- JAX runs the convolutions as `implicit_convolve_dgemm` kernels, 10 per call, with a separate padding kernel and two small copies before each (the 16 other kernels). Its other kernels cost 55 to 247 us.
-- Every STADE convolution is slower than the JAX convolution for the same layer. The ratio is 1.0 to 2.4 for layers above 0.1 GFLOP. It is 3.2 to 5.1 for the 0.007 to 0.03 GFLOP first layer.
-- STADE rates are nearly the same for every variant: 1.1 to 1.7 TFLOP/s (`m16_t`, `m32_t`, `t`, `g32_t`). Best: 1.71 TFLOP/s. This is 24 % of the V100 FP64 peak.
+- JAX runs the convolutions as `implicit_convolve_dgemm` kernels, 10 per call, with a fusion kernel named `input_concatenate_fusion` and two small device copies before each (the 16 other kernels). Its other kernels cost 55 to 247 us.
+- Every STADE convolution is slower than the JAX convolution for the same layer. The ratio is 1.0 to 2.4 for layers above 0.1 GFLOP. For the first layer (0.007 to 0.06 GFLOP) it is 1.2 to 5.1.
+- For layers above 0.1 GFLOP that run a twin, STADE rates are nearly the same for every variant: 1.05 to 1.71 TFLOP/s (`m16_t`, `m32_t`, `t`, `g32_t`). The two plain-kernel layers at c128_n32 run at 0.64 TFLOP/s, like JAX. This is 24 % of the V100 FP64 peak.
 - JAX rates vary with the layer: 1.4 to 4.0 TFLOP/s. The ratio is largest (2.0 to 2.4) where JAX reaches 3 to 4 TFLOP/s. It is smallest (1.0 to 1.3) at small feature maps where JAX falls to 0.65 to 2.0 TFLOP/s.
-- Layers 7 and 9 (the skip convolutions, 0.906 GFLOP each) cost STADE 1284 us of 2604 us at c16_n256. JAX spends 666 us on them (plus 92 us of padding kernels).
+- Layers 7 and 9 (the skip convolutions, 0.906 GFLOP each) cost STADE 1284 us of 2604 us at c16_n256. JAX spends 666 us on them (plus 92 us in the fusion kernels before them).
 - The same tile engine reaches 3.3 to 4.0 TFLOP/s on the attention products. So the convolution twin runs at about 2.5 times less per FLOP than the attention twin. The reason is not known.
 
 ### Verdicts on the hypotheses
