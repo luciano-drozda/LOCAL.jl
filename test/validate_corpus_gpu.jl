@@ -375,6 +375,19 @@ function validate_corpus_gpu(dir::String = "val-corpus"; trials::Int = 3,
     jacc_atomic_macro = Expr(:., :Atomix, QuoteNode(Symbol("@atomic")))
 
     results = NamedTuple[]
+    # each result line is printed (and flushed) as soon as its kernel and mode are done, with a `~ start` line before the next one: a job that is killed on a slow kernel
+    # still returns what it checked and names the kernel (CORP7 ran 110 minutes in one CPU reference call and returned nothing)
+    printed = 0
+    function emit_new()
+        for r in results[printed + 1:end]
+            println(rpad("$(r.kernel) [$(r.mode)/$(r.backend)]", 38), " ", r.status,
+                    isnan(r.max_rel_err) ? "" : "  max_rel_err=$(round(r.max_rel_err, sigdigits = 4))",
+                    "  changed=$(r.elements_changed)",
+                    hasproperty(r, :ints) ? "  rtol=$(round(r.rtol, sigdigits = 3)) tr_cpu=$(round(r.tr_cpu, sigdigits = 3)) tr_dev=$(round(r.tr_dev, sigdigits = 3)) via_truth=$(r.via_truth) ints=$(r.ints)" : "")
+        end
+        printed = length(results)
+        flush(stdout)
+    end
     # int_pin names integer arguments to fix; each kernel takes the pins it has, and a pin that no kernel in the run has is an error
     pins_of = Dict{String,Dict{Symbol,Int}}()
     ranges_of = Dict{String,Dict{Symbol,Tuple{Float64,Float64}}}()
@@ -419,6 +432,7 @@ function validate_corpus_gpu(dir::String = "val-corpus"; trials::Int = 3,
         STADE.val_coerce_int_arrays!(kernel, baseline.values)
 
         for mode in modes
+        emit_new(); println("  ~ start ", name, " ", mode); flush(stdout)
         # ---- step 1: differentiate the monoprocessor primal ---------
         local gen_out
         try
@@ -510,12 +524,7 @@ function validate_corpus_gpu(dir::String = "val-corpus"; trials::Int = 3,
         end
     end
 
-    for r in results
-        println(rpad("$(r.kernel) [$(r.mode)/$(r.backend)]", 38), " ", r.status,
-                isnan(r.max_rel_err) ? "" : "  max_rel_err=$(round(r.max_rel_err, sigdigits = 4))",
-                "  changed=$(r.elements_changed)",
-                hasproperty(r, :ints) ? "  rtol=$(round(r.rtol, sigdigits = 3)) tr_cpu=$(round(r.tr_cpu, sigdigits = 3)) tr_dev=$(round(r.tr_dev, sigdigits = 3)) via_truth=$(r.via_truth) ints=$(r.ints)" : "")
-    end
+    emit_new()
     bad = count(r -> r.status != :ok, results)
     println("\n", length(results) - bad, "/", length(results), " checks passed",
             bad == 0 ? "" : "   *** $bad NOT OK ***")
