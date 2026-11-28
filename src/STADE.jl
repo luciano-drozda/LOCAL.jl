@@ -15365,7 +15365,8 @@ end
 cgen_contraction_narrow_limit(bn::Int) = bn
 cgen_contraction_name(name::Symbol) = (s = string(name); endswith(s, "!") ? Symbol(s[1:end-1], "_t!") : Symbol(s, "_t"))
 cgen_contr_tm() = 64
-cgen_contr_tk() = 16
+# the inner tile (STADE_TILE_TK = 8, 16 or 32 is an experiment switch for the tile benchmarks, the default is 16)
+cgen_contr_tk() = (tk = parse(Int, get(ENV, "STADE_TILE_TK", "16")); tk in (8, 16, 32) || error("STADE_TILE_TK must be 8, 16 or 32"); tk)
 # the load of a tile along the contiguous index of each operand, and a padded right tile (STADE_TILE_LAYOUT=0 restores the earlier text)
 cgen_contraction_layout() = get(ENV, "STADE_TILE_LAYOUT", "1") != "0"
 cgen_contraction_min() = 256
@@ -15814,7 +15815,7 @@ cgen_contraction_gridtiles() = true
 cgen_contraction_convtiles() = 0
 
 # Whether the tiled kernels read the next tile into registers while they multiply the current one
-cgen_contraction_prefetch() = true
+cgen_contraction_prefetch() = get(ENV, "STADE_TILE_PREFETCH", "1") != "0"   # STADE_TILE_PREFETCH=0 is an experiment switch
 
 function cgen_contraction_kernel_(kdef; cmin::Int = cgen_contraction_min(), conv::Bool = false)
     parts = cgen_kernel_parts(kdef)
