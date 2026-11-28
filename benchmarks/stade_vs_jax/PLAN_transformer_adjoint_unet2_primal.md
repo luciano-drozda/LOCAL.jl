@@ -289,13 +289,59 @@ Run one job at a time. Two jobs that start together may lose one submission.
 
 ## 6. Decisions for the owner
 
-Ask the owner before any of these:
+Ask the owner before any of these. Each decision has my recommendation and the reason. The owner decides.
 
-1. Calling cuBLAS for the batched attention products. STADE calls cuBLAS today for the unbatched dense products only. The route moves the batched products to a call such as `gemm_strided_batched!`. This changes a design choice of STADE.
-2. Storing forward values in the adjoint instead of recomputing them. This uses more memory and changes the contract of the stacks.
-3. Which sizes matter. The report lists three transformer sizes and four unet2 sizes. The unet2 gap is largest at the two smallest channel counts.
-4. Which case comes first. Step 1 serves both. Steps 3 to 5 may take the cases in sequence.
-5. Whether the order of the twin chain may change. The chain is shared by the primal and the adjoint of every convolution kernel.
+### 1. Calling cuBLAS for the batched attention products
+
+STADE calls cuBLAS today for the unbatched dense products only. The route moves the batched products to a call such as `gemm_strided_batched!`. This changes a design choice of STADE.
+
+Recommendation: yes in principle, as an opt-in, after the micro-benchmark of Step 3.
+
+- STADE already has the machinery. The `cublas` keyword and its threshold exist. The route extends that design.
+- I do not know that the attention operands have the uniform strides that `gemm_strided_batched!` needs.
+- I do not know that cuBLAS is faster for these shapes.
+- Approve the route only if the micro-benchmark shows a gain of 15 % or more over the best tiled variant.
+- Keep the default behaviour unchanged until the corpus and the contraction tests pass.
+
+### 2. Storing forward values in the adjoint instead of recomputing them
+
+This uses more memory and changes the contract of the stacks.
+
+Recommendation: no for now.
+
+- The decision matters only if Step 1 confirms hypothesis T1. T1 is a guess today.
+- Memory leaves room at d1024. STADE uses 1158 MB of 16 GB. I did not measure d2048.
+- If T1 holds, approve a new opt-in keyword with an unchanged default. Do not change the stack contract silently.
+
+### 3. Which sizes matter
+
+Recommendation: target the sizes with the largest gaps. Use the other sizes as guards.
+
+- Case T: accept on d1024_T1024 (gap 1.28). Check d2048_T1024 (gap 1.26) at the end. Use d512_T512 (gap 1.12) as a regression check only.
+- Case U: accept on c16_n256 and c32_n128 (gaps 1.44 and 1.41). Treat c64_n64 (gap 1.27) as secondary. Use c128_n32 (gap 1.02) as a regression guard.
+- The owner knows which sizes the real workloads use. The owner may overrule this recommendation.
+
+### 4. Which case comes first
+
+Step 1 serves both cases. Steps 3 to 5 take the cases in sequence.
+
+Recommendation: Case U first, after Step 1.
+
+- The routes for Case U use existing generator options. They probably need no owner decision.
+- The largest possible savings for Case T need decisions 1 and 2.
+- The adjoint function of unet2 holds the same forward twin variants at 10 convolution sites. If the adjoint runs the same forward kernels, the primal gap may explain part of the adjoint deficit at c16_n256. The primal gap is about 0.77 ms there, and the adjoint deficit is 1.94 ms (my arithmetic). I did not test this.
+- Reverse the order if the Step 2 ranking shows that a Case T route saves much more absolute time. Route T-B, with up to 6 ms, is the example.
+
+### 5. Changing the order of the twin chain
+
+The generator emits the same twin variants in the primal function and in the adjoint function. I did not check whether the backward part of the adjoint uses the same chain. A change to the forward chain may reach both.
+
+Recommendation: yes, with these limits.
+
+- The comment in `src/STADE.jl` states that the adjoint twins run 2.5 to 5 times faster than the plain kernels. Protect them.
+- Require the unet2 adjoint to stay within 2 % at all four sizes.
+- Require a test for each new threshold. A threshold of 160 tiles made c32_n128 slower in an earlier test.
+- Prefer a separate test for the forward chain over a reorder of the shared chain.
 
 ## 7. Limits of this plan
 
