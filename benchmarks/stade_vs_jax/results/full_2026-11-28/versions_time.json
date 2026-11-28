@@ -1,0 +1,26 @@
+{
+ "stade_commit": "3f49053fe5ebb14b49a999043fcf2e1152d4c0a0",
+ "stade_dirty": false,
+ "kit_hash": "09c8537385ddddda",
+ "built_utc": "2026-11-28T10:42:21Z",
+ "phases": [
+  "time"
+ ],
+ "kernels": [
+  "burgers2d_step",
+  "euler2d_step",
+  "heat1d_multi",
+  "heat3d_multi",
+  "heat3d_step",
+  "mlp3",
+  "mlp3_push",
+  "mpnn_gather",
+  "swe2d_step",
+  "transformer_block",
+  "ufv_gather_step",
+  "ufv_scatter_step",
+  "unet2",
+  "wave2d_step"
+ ],
+ "limit_min": 120
+}

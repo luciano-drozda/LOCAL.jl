@@ -1,0 +1,26 @@
+# Full benchmark of 2026-11-28
+
+This folder repeats the time phase and the memory phase of the full benchmark on the current STADE code (commit 3f49053fe, v0.6.48, code generator of v0.6.46). Since `../full_2026-11-27/` (STADE v0.6.39) the generator has one more change: the warp-uniform launch fields of v0.6.46 (`../experiments_2026-11-28/`).
+
+| Job | Slurm | Phases | Files |
+|---|---|---|---|
+| FULLT4 | 2102513 | `time` (STADE C and A, JAX): 70 runs, 44.6 min, krakengpu1 | `FULLT4_time.json`, `plan_time.tsv`, `versions_time.json` |
+| FULLM2 | 2102518 | `mem_primal`, `mem_adjoint`: 126 runs, 54.2 min, krakengpu1 | `FULLM2_mem.json`, `plan_mem.tsv`, `versions_mem.json` |
+
+Both jobs ran the kit with hash 09c8537385ddddda. All 196 runs ended with exit 0, and the report has 0 failed checks and 8 notes (six G6 notes for the JAX allocator granularity on the 1e5 cases, two notes for the JAX out-of-memory at euler2d_step 16e6).
+
+`DISCUSSION.md` interprets the results. It is the text of `../full_2026-11-27/DISCUSSION.md` with every figure recomputed from this folder's `rows.json` (`tools/discussion_stats.py`), a new description of the v0.6.46 rule in section 4.6, and a FULLT4 against FULLT3 comparison in sections 2 and 4.6. `REPORT.md` and `rows.json` come from both jobs. Rebuild them with:
+
+```bash
+python3 cluster/report.py --results results/full_2026-11-28/FULLT4_time.json --results results/full_2026-11-28/FULLM2_mem.json --out OUTDIR
+```
+
+`tools/discussion_stats.py results/full_2026-11-28/rows.json` recomputes the statistics quoted in `DISCUSSION.md`.
+
+## Main results against `../full_2026-11-27/`
+
+- **Memory.** The STADE readings of FULLM2 equal those of FULLM1 in all 42 cases. The one JAX reading that moved is a driver peak (swe2d_step 16e6 adjoint, 0.03 %). The memory gaps stay at 0.47 (primal) and 0.59 (adjoint).
+- **Time.** The geometric-mean gaps are 0.53 for the primal, 0.79 for the adjoint with C and 0.62 for the best of C and A (0.53, 0.79 and 0.62 in FULLT3). STADE is faster in 35 of 41 primal cases (34 in FULLT3) and 24 of 41 adjoint cases with C (24).
+- **STADE against STADE (FULLT4 over FULLT3).** The nine kernels with the same generated script differ by a median of 0.2 to 0.5 % per case. The geometric mean over all 41 cases is 0.998 (primal) and 1.000 (adjoint C). The mlp3 adjoint is 1.1 to 2.1 % faster at 3M and 13M (the v0.6.46 rule). The other four kernels whose script changed (mlp3_push, mpnn_gather, transformer_block, unet2) differ by less than 0.5 % in the adjoint.
+- **mlp3 against the code before the gate (FULLT1).** The adjoint with C is -0.1 %, -0.1 % and +0.8 % at 3M, 13M and 79M. FULLT3 had +2.1 %, +1.1 % and +0.7 %.
+- **Two cases stay near +3 %** against FULLT1: ufv_scatter_step 4e6 (+2.8 %) and ufv_gather_step 1e5 (+3.3 %). FULLT3 had +3.1 % and +3.8 %. Job SCAT1 gave +0.5 % and +1.6 %. They are at the edge of the noise and the data do not settle them.
