@@ -13,7 +13,7 @@ for f in os.listdir(f"{REPO}/test"):
     p = f"{REPO}/test/{f}"
     if os.path.isfile(p) and f.endswith(".jl"): shutil.copy(p, f"{B}/test/{f}")
 shutil.copytree(f"{REPO}/test/val-corpus", f"{B}/test/val-corpus", ignore=shutil.ignore_patterns("*.gpu.yaml", "*.out", "*.log"))
-subprocess.check_call(["tar", "czf", out + "/bundle.tgz", "-C", B, "."])
+subprocess.check_call(["tar", "cJf", out + "/bundle.tgz", "-C", B, "."], env=dict(os.environ, XZ_OPT="-9e"))
 drv = open(f"{HERE}/../cluster/corpus_driver.jl").read()
 for t, v in (("__TGZ__", base64.b64encode(open(out + "/bundle.tgz", "rb").read()).decode()), ("__HARD_S__", str(o.hard_s)), ("__CALL__", o.call.replace("\\", "\\\\").replace('"', '\\"'))):
     drv = drv.replace(t, v)
