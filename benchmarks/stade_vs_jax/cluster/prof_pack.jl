@@ -80,12 +80,32 @@ function ncu_lines(txt, w)
     NCU_STATS[] = "ncu table: $nrow rows, $(length(ids)) distinct IDs, $(length(recs)) launches"
     return join(out, "\n")
 end
+# The launch trace of nsys (report cuda_gpu_trace): one row for each launch, in time order. Keeps the columns that name the launch (start, duration, grid,
+# block, registers, shared memory, stream) and the name cut to w characters. At most n rows.
+function trace_lines(txt, w, n)
+    L = split(txt, "\n"); i = findfirst(l -> startswith(l, "\"Start (ns)\"") || startswith(l, "Start (ns)"), L)
+    i === nothing && return ""
+    h = csvfields(L[i]); ix(nm) = findfirst(==(nm), h)
+    keep = [x for x in (ix("Start (ns)"), ix("Duration (ns)"), ix("GrdX"), ix("GrdY"), ix("GrdZ"), ix("BlkX"), ix("BlkY"), ix("BlkZ"), ix("Reg/Trd"),
+                        ix("StcSMem (MB)"), ix("DymSMem (MB)"), ix("Strm")) if x !== nothing]
+    cn = ix("Name"); cn === nothing && return ""
+    out = String[join(h[keep], ",") * ",Name"]
+    for l in L[i + 1:end]
+        length(out) > n && break
+        isempty(l) && continue
+        f = csvfields(l); length(f) < cn && continue
+        nm = replace(f[cn], '"' => '\''); nm = length(nm) > w ? first(nm, w) : nm
+        push!(out, join(f[keep], ",") * ",\"" * nm * "\"")
+    end
+    return join(out, "\n")
+end
 function main()
     mode, d, capture, pec = ARGS
     ol = filter(l -> startswith(l, "{"), split(rd(joinpath(d, "prog.out")), "\n"))
     prog = isempty(ol) ? "null" : ol[end]
     err = rd(joinpath(d, "prog.err")); err = length(err) > 600 ? last(err, 600) : err
     kern = kern_lines(rd(joinpath(d, "kern.csv")), 160, 400)
+    trace = trace_lines(rd(joinpath(d, "trace.csv")), 110, 3000)
     api = lines(rd(joinpath(d, "api.csv")), l -> startswith(l, "Time (%)"), 200, 30)
     nraw = rd(joinpath(d, "ncu.csv")); ncu = ncu_lines(nraw, 160)
     # the messages of ncu (lines that start with ==), and the first lines of the log if the table is empty
@@ -93,6 +113,6 @@ function main()
     filter!(l -> !startswith(l, "==PROF== Disconnected"), msgs)
     nhead = join(vcat([NCU_STATS[]], msgs[1:min(end, 25)], isempty(ncu) ? [length(l) > 300 ? first(l, 300) : l for l in first(split(nraw, "\n"), 12)] : String[]), "\n")
     println("{\"mode\":" * esc(mode) * ",\"capture\":" * esc(capture) * ",\"prog_exit\":" * pec * ",\"prog\":" * prog * ",\"prog_err\":" * esc(err) *
-            ",\"kern_csv\":" * esc(kern) * ",\"api_csv\":" * esc(api) * ",\"ncu_csv\":" * esc(ncu) * ",\"ncu_head\":" * esc(nhead) * "}")
+            ",\"kern_csv\":" * esc(kern) * ",\"trace_csv\":" * esc(trace) * ",\"api_csv\":" * esc(api) * ",\"ncu_csv\":" * esc(ncu) * ",\"ncu_head\":" * esc(nhead) * "}")
 end
 main()

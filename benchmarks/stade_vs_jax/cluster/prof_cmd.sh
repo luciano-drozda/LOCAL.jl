@@ -25,6 +25,7 @@ case $MODE in
       nsys profile --trace=cuda --cuda-graph-trace=node --sample=none --cpuctxsw=none $1 -o "$D/prof" --force-overwrite true "${@:2}" > "$D/prog.out" 2> "$D/prog.err" < /dev/null
       PEC=$?
       nsys stats --force-export=true --report cuda_gpu_kern_sum --format csv "$D/prof.nsys-rep" > "$D/kern.csv" 2> "$D/stats.err"
+      nsys stats --force-export=true --report cuda_gpu_trace --format csv "$D/prof.nsys-rep" > "$D/trace.csv" 2>> "$D/stats.err"
     }
     nsys_run "--capture-range=cudaProfilerApi --capture-range-end=stop" "$@"
     if ! grep -q '^[0-9]' "$D/kern.csv"; then CAPTURE=none; nsys_run "" "$@"; fi
