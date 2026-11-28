@@ -17,7 +17,7 @@ function main()
     root = joinpath(work, "stade_corpus_runs"); mkpath(root)
     dir = mktempdir(root)
     write(joinpath(dir, "b.tgz"), base64decode(TGZ))
-    run(`tar xzf $(joinpath(dir, "b.tgz")) -C $dir`)
+    run(`tar xf $(joinpath(dir, "b.tgz")) -C $dir`)
     tdir = joinpath(dir, "test")
     # The test file ends with a bare call validate_corpus_gpu() that runs the corpus with the defaults when the file is included.
     # The mapexpr drops that call, so the corpus runs once, with CALL only (CORP1 to CORP3 ran the default run first, a duplicate).

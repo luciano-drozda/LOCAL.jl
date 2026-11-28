@@ -16456,7 +16456,41 @@ cgen_free_scratch(sc::Symbol) = Expr(:call, Expr(:., :CUDA, QuoteNode(:unsafe_fr
 # Adds the contraction twin of every kernel that has one and wraps the launch statement: the twin when its condition holds, the statement as it was otherwise.
 # A forward product gets one tiled kernel. An adjoint product gets a kernel that stores the seeds in a scratch array (allocated by the host function) and one
 # tiled kernel per atomic statement.
-function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin::Int = cgen_contraction_min(), cublas::Int = 0)
+# The launches of a host function by kernel name: how many in all (nlaunch) and how many outside every loop, closure and try block (ntop).
+function cgen_launch_counts(host::Expr, launch_macro)
+    nlaunch = Dict{Symbol,Int}(); ntop = Dict{Symbol,Int}()
+    function scan(e, depth)
+        e isa Expr || return
+        if (e.head === :if || e.head === :macrocall) && cgen_split_pure_launch(e, launch_macro)
+            bs = Set{Symbol}(cgen_split_base_name(n) for n in cgen_split_launched!(e, launch_macro, Set{Symbol}()))
+            if length(bs) == 1
+                b = first(bs); nlaunch[b] = get(nlaunch, b, 0) + 1; depth == 0 && (ntop[b] = get(ntop, b, 0) + 1)
+                return
+            end
+        end
+        dn = e.head in (:for, :while, :function, :let, :try, :do, :->) ? depth + 1 : depth
+        for x in e.args; scan(x, dn); end
+    end
+    for x in host.args[2].args; scan(x, 0); end
+    return nlaunch, ntop
+end
+
+# A kernel launched exactly once in the host function, and outside every loop.
+cgen_launch_once(nlaunch, ntop, b::Symbol) = get(nlaunch, b, 0) == 1 && get(ntop, b, 0) == 1
+
+# Opt-in (STADE_KEEP_FORWARD=1): the scratch array of a forward cuBLAS product stays alive until the adjoint stage that computes the same product, which then skips it.
+cgen_keep_forward() = get(ENV, "STADE_KEEP_FORWARD", "0") == "1"
+
+# The signature of the gemm of a plan without its scratch array and its beta: two plans with the same call compute the same product into a scratch array.
+# The conditions need not agree: the kept variable is nothing when the forward gemm did not run, and a kept array is the product whatever the adjoint condition says.
+function cgen_cublas_signature(plan, scratch::Symbol)
+    sub(e) = e === scratch ? :__SC : (e isa Expr ? Expr(e.head, Any[sub(x) for x in e.args]...) : e)
+    c = plan.call
+    (c isa Expr && c.head === :call && length(c.args) == 8) || return nothing
+    return sub(Expr(:call, c.args[1:6]..., c.args[8]))
+end
+
+function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin::Int = cgen_contraction_min(), cublas::Int = 0, keep_forward::Bool = cgen_keep_forward())
     fwd = Dict{Symbol,Any}()
     nar = Dict{Symbol,Any}()
     rows = Dict{Symbol,Any}()
@@ -16498,6 +16532,30 @@ function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin
         adj[nm] = (a = a, ts = [cgen_contraction_emit(d2; cmin, sk = true, gate = isempty(resid) || a.conv) for d2 in a.descs], fs = a.fstage === nothing ? nothing : cgen_contraction_emit(a.fstage.desc; cmin))
     end
     (isempty(fwd) && isempty(adj)) && return (host, kernels)
+    # A forward product that an adjoint stage computes again (the same operands, the same gemm): the forward scratch array is kept in a variable of the host function and the adjoint stage
+    # reads it. Both launches must be single and outside every loop, and the variable is nothing when the forward gemm did not run (then the stage runs as before).
+    keepvar = Dict{Symbol,Symbol}(); adjkeep = Dict{Symbol,Symbol}()
+    if keep_forward && cublas > 0 && !isempty(fcub) && !isempty(adj)
+        nlaunch, ntop = cgen_launch_counts(host, backend.launch_macro)
+        once(b) = cgen_launch_once(nlaunch, ntop, b)
+        fsig = Dict{Symbol,Any}(); asig = Dict{Symbol,Any}()
+        for (nm, fc) in fcub
+            once(nm) && (fsig[nm] = cgen_cublas_signature(fc.plan, fc.scratch))
+        end
+        for (nm, A) in adj
+            (A.a.fstage === nothing || !once(nm) || length(A.a.fstage.scratch) != 1) && continue
+            sp = cgen_cublas_stage_plan(A.a.fstage, cublas)
+            sp === nothing && continue
+            asig[nm] = cgen_cublas_signature(sp, A.a.fstage.scratch[1])
+        end
+        for (fnm, fs_) in fsig
+            fs_ === nothing && continue
+            ms = [anm for (anm, as_) in asig if as_ == fs_]
+            others = [f2 for (f2, g2) in fsig if g2 == fs_]
+            (length(ms) == 1 && length(others) == 1) || continue
+            keepvar[fnm] = Symbol("__kp_", fnm); adjkeep[ms[1]] = keepvar[fnm]
+        end
+    end
     used = Set{Symbol}()
     fits(t, call) = Expr(:call, :>=, Expr(:call, Expr(:., :CUDA, QuoteNode(:maxthreads)), Expr(:macrocall, backend.launch_macro, nothing, Expr(:(=), :launch, false), call)), 256)
     tiled(t, call) = Expr(:macrocall, backend.launch_macro, nothing, Expr(:(=), backend.threads_kw, Expr(:tuple, 16, 16)), Expr(:(=), backend.blocks_kw, t.bz === nothing ? Expr(:tuple, t.bx, t.by) : Expr(:tuple, t.bx, t.by, t.bz)), Expr(:(=), :shmem, t.shmem), call)
@@ -16541,7 +16599,7 @@ function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin
                         if launch !== nothing
                             fbody = Any[Expr(:(=), fc.scratch, Expr(:call, Expr(:curly, :CuArray, :Float64), :undef, fc.size)), fc.plan.call,
                                         Expr(:macrocall, backend.launch_macro, nothing, launch.args[3:end-1]..., Expr(:call, fc.name, plain.args[2:end]..., fc.scratch)),
-                                        cgen_free_scratch(fc.scratch)]
+                                        haskey(keepvar, base) ? Expr(:(=), keepvar[base], fc.scratch) : cgen_free_scratch(fc.scratch)]
                             res = emit_if(fc.plan.cond, fbody, Any[res])
                         end
                     end
@@ -16559,8 +16617,9 @@ function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin
                     kargs = Any[A.a.scratch...]
                     if A.fs !== nothing
                         fsc = A.a.fstage.scratch
+                        kept = haskey(adjkeep, base)
                         for sc in fsc
-                            push!(body, Expr(:(=), sc, zeros_expr))
+                            kept || push!(body, Expr(:(=), sc, zeros_expr))
                             push!(kargs, sc)
                         end
                         fcall = Expr(:call, A.fs.name, plain.args[2:end]..., fsc...)
@@ -16568,7 +16627,14 @@ function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin
                         fprobe = Expr(:call, A.fs.name, plain.args[2:end]..., (A.a.fstage.desc.A.arr for _ in fsc)...)
                         push!(cans, A.fs.can); push!(fitl, fits(A.fs, fprobe))
                         sp = cublas > 0 ? cgen_cublas_stage_plan(A.a.fstage, cublas) : nothing
-                        push!(body, sp === nothing ? tiled(A.fs, fcall) : emit_if(sp.cond, Any[sp.call], Any[tiled(A.fs, fcall)]))
+                        stage = sp === nothing ? tiled(A.fs, fcall) : emit_if(sp.cond, Any[sp.call], Any[tiled(A.fs, fcall)])
+                        if kept
+                            # the forward gemm of the same product ran: its scratch array is the sum of the products, no zero fill and no second gemm
+                            kv = adjkeep[base]
+                            push!(body, emit_if(Expr(:call, :!==, kv, :nothing), Any[Expr(:(=), fsc[1], kv), Expr(:(=), kv, :nothing)], Any[Expr(:(=), fsc[1], zeros_expr), stage]))
+                        else
+                            push!(body, stage)
+                        end
                     end
                     push!(body, Expr(:macrocall, backend.launch_macro, nothing, launch.args[3:end-1]..., Expr(:call, A.a.ka_name, plain.args[2:end]..., kargs...)))
                     for (t, d) in zip(A.ts, A.a.descs)
@@ -16599,6 +16665,7 @@ function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin
     end
     newhost = walk(host)
     isempty(used) && return (host, kernels)
+    isempty(keepvar) || pushfirst!(newhost.args[2].args, Any[Expr(:(=), v, :nothing) for v in sort(collect(values(keepvar)); by = string)]...)
     newk = copy(kernels)
     for nm in sort(collect(used); by = string)
         if haskey(fwd, nm)

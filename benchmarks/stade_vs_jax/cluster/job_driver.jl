@@ -27,7 +27,7 @@ function main()
     root = joinpath(work, "stade_bench_runs"); mkpath(root)
     dir = mktempdir(root)
     write(joinpath(dir, "b.tgz"), base64decode(TGZ))
-    run(`tar xzf $(joinpath(dir, "b.tgz")) -C $dir`)
+    run(`tar xf $(joinpath(dir, "b.tgz")) -C $dir`)
     env = Dict("BUNDLE" => dir, "JULIA_BIN" => Base.julia_cmd().exec[1], "JPROJ" => Base.active_project(),
                "JOB_BUDGET_S" => string(BUDGET_S), "STADE_RUN_TMO" => string(STADE_TMO), "JAX_RUN_TMO" => string(JAX_TMO))
     vj = joinpath(dir, "versions.json")

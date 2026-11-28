@@ -95,12 +95,14 @@ ver = {"stade_commit": commit, "stade_dirty": dirty, "kit_hash": h.hexdigest()[:
 json.dump(ver, open(f"{B}/versions.json", "w")); json.dump(ver, open(f"{out}/versions.json", "w"), indent=1)
 if dirty: print("WARNING: the STADE tree or the kit has uncommitted changes (recorded as stade_dirty = true)", file=sys.stderr)
 
-subprocess.check_call(["tar", "czf", out + "/bundle.tgz", "-C", B, "."])
+# xz: the scripts of the configs are near copies of each other, and the relay cannot read a job file of 1 MB or more (the GitHub contents API)
+subprocess.check_call(["tar", "cJf", out + "/bundle.tgz", "-C", B, "."], env=dict(os.environ, XZ_OPT="-9e"))
 budget = (o.limit_min - 15) * 60; hard = budget + 600
 drv = open(f"{HERE}/job_driver.jl").read()
 for t, v in (("__TGZ__", base64.b64encode(open(out + "/bundle.tgz", "rb").read()).decode()), ("__HARD_S__", str(hard)), ("__BUDGET_S__", str(budget)),
              ("__STADE_TMO__", str(o.stade_tmo)), ("__JAX_TMO__", str(o.jax_tmo))):
     drv = drv.replace(t, v)
 json.dump({"input": {"_script": drv, "_topology": "gpu_v100"}}, open(out + "/job.json", "w"))
+if os.path.getsize(out + "/job.json") >= 900_000: sys.exit(f"job.json is {os.path.getsize(out + '/job.json')} bytes: the relay cannot read 1 MB or more. Split the plan into several jobs.")
 nr = sum(len(r[4].split(",")) for r in plan)
 print(f"{nr} runs ({sum(1 for r in plan if r[0]=='stade')} STADE entries, {sum(1 for r in plan if r[0]=='jax')} JAX cases), phases {phases}, budget {budget//60} min ->", out + "/job.json")

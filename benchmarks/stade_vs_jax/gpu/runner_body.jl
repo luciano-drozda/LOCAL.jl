@@ -195,6 +195,12 @@ function run_size(label, verify)
         reset_a!(); res["first_adjoint_call_s"] = @elapsed (fb(vals...); _sync())
     end
     res["grad_nonzero"] = sum(count(!=(0.0), Array(buf)) for (_, buf) in g)
+    # checksums of the gradient of the first adjoint call (full precision as strings): two variants of the same kernel must agree to rounding
+    let fl = [buf for (_, buf) in g if eltype(buf) <: AbstractFloat]
+        res["grad_sum_str"] = repr(sum(Float64(sum(buf)) for buf in fl; init = 0.0))
+        res["grad_abs_str"] = repr(sum(Float64(sum(abs, buf)) for buf in fl; init = 0.0))
+        res["grad_sq_str"] = repr(sum(Float64(sum(abs2, buf)) for buf in fl; init = 0.0))
+    end
     if PROFILE
         # per-kernel device times of one primal call and one adjoint call (CUDA.jl integrated profiler)
         prof = Core.eval(@__MODULE__, Meta.parse("f -> CUDA.@profile f()"))
