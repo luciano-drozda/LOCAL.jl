@@ -1,0 +1,14 @@
+{
+ "stade_commit": "f55063ec21c7e4de662bc472bd17655c984da74c",
+ "stade_dirty": false,
+ "kit_hash": "53fe4bc33a6d7d0a",
+ "built_utc": "2026-11-28T16:40:02Z",
+ "phases": [
+  "time"
+ ],
+ "kernels": [
+  "ufv_gather_step",
+  "ufv_scatter_step"
+ ],
+ "limit_min": 60
+}

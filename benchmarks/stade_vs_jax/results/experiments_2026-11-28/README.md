@@ -107,3 +107,25 @@ Reading:
 - The block-final adds cost 0.09 ms. They are not a factor.
 - CA gives 0.24 ms (-0.9 %). A change of STADE that keeps an array element that belongs to the thread in a register in a loop would give this gain here. It is small.
 - **Conclusion.** The 22.5 ms have no single cause that a change of the atomic adds removes. About 9.6 ms are the random gathers and scatters of the edge loop (my traffic estimate for the kernel, 3.5 GB, is 3.9 ms at 900 GB/s, and the kernel takes 10.7 ms without atomics, which is about 36 % of the bandwidth), 8.7 ms are the dense weight-gradient sums of `b_3_p` and `b_5_p`, and 3.0 ms are the recomputation of the forward values. The estimates of bytes are from the source, not from a counter (`ncu` failed on these kernels, see `../profile_2026-11-27/README.md`). A change of the generated code that removes work (recompute less, or turn a scatter with 16 lanes on one address into a pull form) would be needed, and these are larger changes than the helpers.
+
+## Are the two ufv cases near +3 % real? (job SCAT3, Slurm 2102612, 967 s)
+
+Two kernels, two versions, in alternating order O, E, O, E, ... for each kernel, repeated five times (20 runs, all with exit 0, `plan_scat3.tsv`, `SCAT3_table_O_E.md` made with `tools/gate_report.py`):
+- O = the code of FULLT1 (STADE before v0.6.33, the helper on every atomic add).
+- E = the current code (v0.6.46 generator, the scripts of FULLT4, config C). The ufv scripts did not change between v0.6.39 and v0.6.46.
+
+Adjoint, median of five runs (the five runs of each version are in the table file):
+
+| kernel | size | O (ms) | E (ms) | E against O | spread of the five runs of O |
+|---|---|---:|---:|---:|---:|
+| ufv_scatter_step | 1e5 | 0.085 | 0.079 | -7.3 % | 1.3 % |
+| ufv_scatter_step | 1e6 | 1.330 | 1.280 | -3.8 % | 0.2 % |
+| ufv_scatter_step | 4e6 | 9.541 | 9.587 | +0.5 % | 0.1 % |
+| ufv_gather_step | 1e5 | 0.066 | 0.068 | +3.1 % | 0.0 % |
+| ufv_gather_step | 1e6 | 1.482 | 1.418 | -4.3 % | 0.8 % |
+| ufv_gather_step | 4e6 | 10.978 | 10.608 | -3.4 % | 0.0 % |
+
+Reading:
+- **ufv_scatter_step at 4e6 is +0.5 %.** All five runs of E (9.579 to 9.602 ms) are above all five of O (9.539 to 9.552 ms), so the difference is real, and it is 0.05 ms. The +3.1 % (FULLT3) and +2.8 % (FULLT4) came from the comparison with FULLT1, a different job. The O time of FULLT1 (9.427 ms) is 1.2 % below the O time of this job and of SCAT1 (9.54 ms), so the cross-job value contains about 1 to 2 % of job-to-job difference. SCAT1 (+0.5 %) and SCAT3 (+0.5 %) agree.
+- **ufv_gather_step at 1e5 is +3.1 %, two microseconds (0.066 to 0.068 ms).** All five runs of E (0.068 to 0.069 ms) are above all five of O (0.066 ms). The timer step is one microsecond, so the size of the difference is known to about a factor of two. SCAT1 gave +1.6 % (one microsecond), FULLT3 +3.8 % and FULLT4 +3.3 %. So the slowdown is real and small. It is two microseconds of a 66 microsecond call. The data do not show the cause. **Hypothesis.** At this size the helper of O combines some adds of a warp that the gate now sends to the plain atomic add (the generated gather adjoint has 8 plain atomic adds with the gate and 5 without). I did not test it.
+- The gains at 1e6 and 4e6 for ufv_gather_step (-4.3 %, -3.4 %) and at 1e5 and 1e6 for ufv_scatter_step (-7.3 %, -3.8 %) reproduce those of FULLT3, FULLT4 and SCAT1.
