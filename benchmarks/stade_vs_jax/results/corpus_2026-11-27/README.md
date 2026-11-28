@@ -10,8 +10,10 @@
 | CORP4 | 2102511 | `fuse_ii_loops = false` (driver without the include-time run, v0.6.46) | 648 of 656 checks passed, 8 not ok, 3305 s, krakengpu1 |
 | CORP5 | 2102531 | `fuse_ii_loops = false` (v0.6.49: one seed per kernel, no-signal baselines redrawn) | 652 of 656 checks passed, 4 not ok, 3362 s, krakengpu1 |
 | CORP6 | 2102587 | `only` = the 109 kernels with warp helper calls or atomic adds, `int_lo = 33, int_hi = 70, grow_max = 8192, max_output_magnitude = 1e12` (v0.6.49) | 424 of 430 checks passed, 6 not ok, 2594 s, krakengpu1 |
+| CORP7 | 2102620 | 85 kernels, integers 300 to 600 (v0.6.49) | no result: killed at the 110 minute limit, 6630 s, nothing in the log (stdout was not flushed) |
+| CORP8 | 2102658 | 83 kernels, `int_lo = 300, int_hi = 600, grow_max = 4096, max_output_magnitude = 1e12` (v0.6.55 validator, hard limit 60 min) | 328 of 332 checks passed, 4 not ok, 2741 s, krakengpu1 |
 
-Files: `CORP1_default.json`, `CORP2_fuse_ii.json`, `CORP3_warp_runs_false.json`, `CORP4_seed_unset.json`, `CORP5_seeded.json`, `CORP6_past_one_warp.json` and `CORP6_atomic_kernels.tsv` (per kernel and mode: calls of the full-warp helper, calls of the run helper, plain atomic adds, in the generated CUDA code with `fuse_ii_loops = false`) (the JSON line of the driver: host, seconds, exit code, call, summary, result lines, log tail). CORP1 to CORP3 used STADE v0.6.39 (commit 8913babc8), CORP4 used v0.6.46 (commit 3f49053fe) and CORP5 used v0.6.49 (commit 416d2dc), all on krakengpu1.
+Files: `CORP1_default.json`, `CORP2_fuse_ii.json`, `CORP3_warp_runs_false.json`, `CORP4_seed_unset.json`, `CORP5_seeded.json`, `CORP6_past_one_warp.json`, `CORP8_hundreds.json`, `CORP8_cpu_adjoint_seconds.tsv` and `CORP6_atomic_kernels.tsv` (per kernel and mode: calls of the full-warp helper, calls of the run helper, plain atomic adds, in the generated CUDA code with `fuse_ii_loops = false`) (the JSON line of the driver: host, seconds, exit code, call, summary, result lines, log tail). CORP1 to CORP3 used STADE v0.6.39 (commit 8913babc8), CORP4 used v0.6.46 (commit 3f49053fe) and CORP5 used v0.6.49 (commit 416d2dc), all on krakengpu1.
 
 CORP2 and CORP3 each hold two summary lines. The first (652 of 656) is the default run that the include started (see below), and the second is the requested call (CUDA only, 164 x 2 = 328 checks). `fuse_ii_loops = true` is the option of the default configuration C of the benchmark. `warp_runs = false` sends the `:S` and `:X` adds back to the full-warp helper, so CORP3 tests the switch on the device.
 
@@ -52,3 +54,21 @@ Limits of this run:
 
 - A draw of 33 to 70 gives one block of at most 70 threads for a kernel with one thread per index (a loop that the generator flattens gives more). It covers several warps, but not several blocks. `test/validate_write_overlap.jl` records a lost-update race of `stencil_loss` that was exact at `i_n = 4` and wrong from `i_n = 256`. A run with integers in the hundreds would reach races between blocks. I did not run it.
 - One seed per kernel again, so one draw of each kernel.
+
+## CORP7 and CORP8: integers in the hundreds, several blocks (2026-11-28)
+
+CORP6 drew integers from 33 to 70, which gives one block of at most 70 threads for a kernel with one thread per index. A block-level race needs more: `test/validate_write_overlap.jl` records a `stencil_loss` race that was exact at `i_n = 4` and wrong from `i_n = 256`. CORP7 and CORP8 ask for integers from 300 to 600.
+
+**Choice of kernels.** A local CPU scan (seed from the kernel name, as the validator does) drew a baseline at 300 to 600 with `grow_max = 4096` and `max_output_magnitude = 1e12` for the 109 kernels of CORP6. 94 got one, and 15 did not: `asnap_zerotrip`, `cellscatter`, `ddp_twoparam`, `mlp1d`, `selfrace_layout`, `transformer`, `cse_intoffset`, `gat_rows`, `idm_tile`, `if_scalar_then_loop_if`, `mpnn`, `red_nested_inner`, `so_inner`, `ttgc` and `unet`. 9 more were narrowed by the generator to integers of 19 (`asnap_ifwrite`, `asnap_ok`, `asnap_2d`, `asnap_nestedboth`, `asnap_outside`, `asnap_zerocover`, `mg_vcycle`, `mg_vcycle_multi`) or 75 (`asnap_twoarrays`). Those 24 kernels were left out. The remaining 85 were CORP7.
+
+**CORP7 returned nothing.** The job ran to the 110 minute limit (6630 s) and was killed. The log was empty, because the validator prints its results at the end and stdout was a file (block-buffered). The stack trace of the killed process shows the call of the generated device function (`ret_dev`, line 321 of the file as it was). So one kernel ran on the GPU for most of the time, and the CPU reference was not the cause: the CPU adjoint of all 85 kernels at these draws takes at most 1.7 s (`CORP8_cpu_adjoint_seconds.tsv`). My guess is a long serial loop on one device thread. `asnap_nested` (four integers of 150, CPU 1.7 s) and `so_liveout` (CPU 1.6 s) are the candidates with the longest CPU time. **I did not test this guess on the device.**
+
+**Change of the validator (v0.6.55).** `validate_corpus_gpu` now prints and flushes each result line as soon as its kernel and mode are done, and a `~ start KERNEL MODE` line before each one. A killed job returns what it checked and names the kernel it was on. I tested the edit locally with the device packages stubbed out (markers, the result line of a forced no-baseline entry and the final count).
+
+**CORP8.** The 83 kernels (CORP7 without `asnap_nested` and `so_liveout`), hard limit 60 minutes, finished in 2741 s. Result: 328 of 332 checks passed.
+
+- `idm_dup_write` fails in all four checks (the documented counter-example, gradient error 0.94 to 0.97 on the device, `i_n = 510`).
+- No other check fails and none is VACUOUS. Every kernel changed at least 741 elements (median 6405).
+- 81 of the 83 kernels have warp helper calls in their generated CUDA code, and the other two (`gat_alias`, `gat_nonlinear`) have plain atomic adds. Every integer is at least 150, and all but two kernels (`advection_multi` with 150 and `remat_shapes` with 150) have every integer at 256 or more. So the draws span several blocks.
+
+What is not covered: `transformer`, `unet`, `mpnn` and 12 more kernels (no baseline at these sizes), the 9 narrowed kernels, and `asnap_nested` and `so_liveout` (not run). The first group includes the NN and graph kernels of the benchmark, which the device runs of the benchmark job cover at their own sizes (gradient error below 1e-9, GATE1 and GATE2). One seed per kernel again.
