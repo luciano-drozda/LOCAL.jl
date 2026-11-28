@@ -16,6 +16,7 @@ Terms used in this plan:
 
 - Gap means the STADE time divided by the JAX time. A gap above 1 means STADE is slower.
 - GEMM means a dense matrix product. cuBLAS is the NVIDIA library that computes it.
+- STADE already calls cuBLAS by default. The `cublas` keyword of `stade_gpu` is 67108864, and 0 turns it off. STADE emits `CUDA.CUBLAS.gemm!` for products that have no batch variable. The attention products have one (the heads), so STADE generates its own tiled kernels for them.
 - A twin is a kernel that STADE generates for a matrix-product loop or a convolution. It uses 64 x 64 output tiles or a smaller tile.
 - Config C is the default STADE configuration. Config A drops the primal outputs and starts from a fresh gradient.
 
@@ -143,6 +144,8 @@ Do the steps in order. Stop after each gate and report the result.
 
 1. Open `work/full3/C/transformer_block.cuda.f1.jl` and `work/full3/C/unet2.cuda.f1.jl`. Generate them again with `cluster/gen_stade_scripts.sh` if they are missing.
 2. For the transformer adjoint, list every cuBLAS call and every tiled launch. Write M, N, K, the batch count, the transposition flags and the FLOP count.
+   The generated file `transformer_block.cuda.f1.jl` holds 17 `CUDA.CUBLAS.gemm!` sites. Write which sites are in the forward part and which are in the adjoint.
+   Check the `cublas` threshold. Write which products fall below it and run as tiled kernels for that reason.
 3. Compare the forward products with the adjoint products (hypothesis T1).
 4. For `unet2_cuda`, list the 11 convolutions. Write M, N and K for each one at the four sizes. For a convolution, M is the output channels, N is the pixels and K is 9 times the input channels.
 5. For each convolution and size, evaluate the arithmetic tests of the twin chain. Write the twin that each test selects first.
@@ -288,7 +291,7 @@ Run one job at a time. Two jobs that start together may lose one submission.
 
 Ask the owner before any of these:
 
-1. Calling cuBLAS for the attention products. This changes a design choice of STADE.
+1. Calling cuBLAS for the batched attention products. STADE calls cuBLAS today for the unbatched dense products only. The route moves the batched products to a call such as `gemm_strided_batched!`. This changes a design choice of STADE.
 2. Storing forward values in the adjoint instead of recomputing them. This uses more memory and changes the contract of the stacks.
 3. Which sizes matter. The report lists three transformer sizes and four unet2 sizes. The unet2 gap is largest at the two smallest channel counts.
 4. Which case comes first. Step 1 serves both. Steps 3 to 5 may take the cases in sequence.
