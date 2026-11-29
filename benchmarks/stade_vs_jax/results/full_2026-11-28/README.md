@@ -1,5 +1,7 @@
 # Full benchmark of 2026-11-28
 
+> **Correction of 2026-11-29 (memory only).** The JAX memory readings of the job FULLM2 (and of FULLM1) held unread output buffers on the device. This made the JAX memory too high, and so the gaps too favourable to STADE. A second job (`../memory_2026-11-29/`) measured all 42 cases again with the corrected JAX script. The new gaps over the 42 cases (geometric mean) are: primal 0.54 (JAX peak) and 0.70 (resident footprint), adjoint 0.64 and 0.75. Against the JAX peak, STADE uses less in 38 of 42 primal cases (4 ties) and in 29 of 42 adjoint cases (4 ties, 9 cases with more). Against the resident footprint it uses more in 3 primal cases and in 14 adjoint cases. The statement "STADE never uses more memory than JAX" is false. The STADE readings and all time results of this folder do not change. See `../memory_2026-11-29/MEMORY_V2.md`.
+
 This folder repeats the time phase and the memory phase of the full benchmark on the current STADE code (commit 3f49053fe, v0.6.48, code generator of v0.6.46). Since `../full_2026-11-27/` (STADE v0.6.39) the generator has one more change: the warp-uniform launch fields of v0.6.46 (`../experiments_2026-11-28/`).
 
 | Job | Slurm | Phases | Files |
@@ -19,7 +21,7 @@ python3 cluster/report.py --results results/full_2026-11-28/FULLT4_time.json --r
 
 ## Main results against `../full_2026-11-27/`
 
-- **Memory.** The STADE readings of FULLM2 equal those of FULLM1 in all 42 cases. The one JAX reading that moved is a driver peak (swe2d_step 16e6 adjoint, 0.03 %). The memory gaps stay at 0.47 (primal) and 0.59 (adjoint).
+- **Memory.** The STADE readings of FULLM2 equal those of FULLM1 in all 42 cases. The one JAX reading that moved is a driver peak (swe2d_step 16e6 adjoint, 0.03 %). The memory gaps stay at 0.47 (primal) and 0.59 (adjoint). **[Superseded: see the correction at the top of this file.]**
 - **Time.** The geometric-mean gaps are 0.53 for the primal, 0.79 for the adjoint with C and 0.62 for the best of C and A (0.53, 0.79 and 0.62 in FULLT3). STADE is faster in 35 of 41 primal cases (34 in FULLT3) and 24 of 41 adjoint cases with C (24).
 - **STADE against STADE (FULLT4 over FULLT3).** The nine kernels with the same generated script differ by a median of 0.2 to 0.5 % per case. The geometric mean over all 41 cases is 0.998 (primal) and 1.000 (adjoint C). The mlp3 adjoint is 1.1 to 2.1 % faster at 3M and 13M (the v0.6.46 rule). The other four kernels whose script changed (mlp3_push, mpnn_gather, transformer_block, unet2) differ by less than 0.5 % in the adjoint.
 - **mlp3 against the code before the gate (FULLT1).** The adjoint with C is -0.1 %, -0.1 % and +0.8 % at 3M, 13M and 79M. FULLT3 had +2.1 %, +1.1 % and +0.7 %.

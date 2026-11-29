@@ -162,7 +162,7 @@ The reading counts all device memory of the process. It includes the memory that
 | `stack_mb`, `grad_mb` | STADE only. The size of the stacks and of the gradient buffers. |
 | `peak_mb` | JAX only. The XLA live-bytes peak (`peak_bytes_in_use`). It is an exact reading. It has no region rounding. It counts the XLA buffers only. It counts from the start of the process, so it includes the scratch memory of the compile (convolution autotuning, section 4.6). |
 | `unread_names`, `unread_mb` | JAX only. The arrays of the case that the JAX function never reads, and their bytes. The memory and diag phases leave them off the device (section 4.6). |
-| footprint | JAX only. `memory_analysis()` of the compiled program: argument bytes plus output bytes plus temporary bytes (phases `diag_primal` and `diag_adjoint`). |
+| footprint | JAX only. The resident footprint: the peak of the process before the first call (inputs and cotangents on the device), plus the output bytes and the temporary bytes of the compiled program from `memory_analysis()` (phases `diag_primal` and `diag_adjoint`). It has no compile scratch. |
 | peak, autotune off | JAX only. `peak_bytes_in_use` after 3 calls of the program compiled with `XLA_FLAGS=--xla_gpu_autotune_level=0` (configs `Ja0` and `J32a0`). |
 | `live_inputs_mb`, `live_setup_mb` | STADE only. Bytes of the arrays alive in the CUDA.jl pool (`CUDA.used_memory()`), after the inputs, and after the inputs, gradient buffers and stacks. These are exact. |
 | `peak_exact_primal_mb`, `peak_exact_adjoint_mb` | STADE only. The live bytes plus the bytes that one call allocates (`CUDA.@allocated`). This is an upper bound of the exact peak. It is the STADE counterpart of the JAX `peak_mb`. |
@@ -213,7 +213,7 @@ Before the first measured size, a STADE memory run makes one throwaway pass on t
 
 Two defects of the first protocol, both found on 2026-11-29. Both made the JAX memory too high.
 
-1. **Unread buffers.** The case files hold every array of the STADE kernel, the output buffers included. A STADE kernel writes into them. The JAX function makes its own outputs and never reads these buffers. The first protocol put them on the device anyway. JAX then held an unread copy of its outputs. On the CPU, for 11 of the 14 kernels the unread bytes equal the bytes of the JAX outputs (`tools/test_jax_unread.py`). For unet2 at the check size, 13 of 16 arrays (49 % of the bytes) are unread.
+1. **Unread buffers.** The case files hold every array of the STADE kernel, the output buffers included. A STADE kernel writes into them. The JAX function makes its own outputs and never reads these buffers. The first protocol put them on the device anyway. JAX then held an unread copy of its outputs. On the CPU, for 12 of the 14 kernels the unread bytes equal the bytes of the JAX outputs (`tools/test_jax_unread.py`). For unet2 at the check size, 13 of 16 arrays (49 % of the bytes) are unread.
 2. **Compile scratch.** `peak_bytes_in_use` counts from the start of the process. XLA tries convolution algorithms during the compile and allocates scratch memory for them. For unet2 in Float32 the peak is 1.8 GB while the compiled primal needs 12.8 MB of temporary memory at c16_n256 (`results/plan_2026-11-29/JAX_F32_CAUSES.md`).
 
 Rules, from this version on:
@@ -221,8 +221,8 @@ Rules, from this version on:
 | Rule | Text |
 |---|---|
 | R1 | The JAX memory and diag phases leave unread arrays off the device and out of the differentiated set (`unread_names` in `time_fw.py`). The time phases do not change. |
-| R2 | The report gives three JAX readings for each case: the peak with the default autotuning, the footprint from `memory_analysis()`, and the peak with autotuning off. It gives the STADE gap for each. |
-| R3 | The footprint is the main reading. It does not depend on the history of the process. The peak with autotuning off is the memory of another program, because JAX may select other algorithms. Say so next to the number. |
+| R2 | The report gives three JAX readings for each case: the peak with the default autotuning, the resident footprint, and the peak with autotuning off. It gives the STADE gap for each, and counts the cases where STADE uses less, ties (within 0.5 %) and uses more. |
+| R3 | Quote the gap as a range between the JAX peak and the resident footprint. Do not quote one reading alone. The peak is what the JAX process used, with the compile scratch. The footprint is what the program needs, and it does not depend on the history of the process. The peak with autotuning off is the memory of another program, because JAX may select other algorithms. Say so next to the number. |
 | R4 | The driver reading stays as a second column. It includes the pool that the allocator keeps after the compile. |
 | R5 | A statement about memory in a report or in the README names the reading it uses. |
 | R6 | Each JAX memory run records `unread_names` and `unread_mb`. Check G6 expects the input memory without the unread bytes. |
@@ -230,7 +230,10 @@ Rules, from this version on:
 
 Report script: `python3 cluster/mem_report2.py --stade FULLM2_mem.json --jax JOB.json --old FULLM2_mem.json --out TABLES.md`. Plan of the jobs: for each case, `J` with the phases `mem_primal`, `mem_adjoint`, `diag_primal`, `diag_adjoint`, and `Ja0` with `diag_primal` and `diag_adjoint`.
 
-Limit of R3: the footprint and the STADE exact reading have the same scope in principle (arrays that the program needs, no code, no library memory). I checked the scope on unet2 only. For the adjoint, STADE exact (232.6 MB) and the JAX footprint (234.8 MB) agree at c16_n256 in Float64. For the primal they differ by the temporary memory of JAX (25.6 MB). This is a real difference between the two programs.
+Limits of R3:
+- The footprint is a lower bound of the peak. The two differ in small cases (euler2d_step at 1e5, primal: temporary memory 16.8 MB, largest allocation of the first call 33.6 MB) and where the compile allocates scratch (convolution, matrix products). `arguments` of `memory_analysis()` is not used, because a linear program does not need its input and the user still holds it.
+- The STADE exact reading counts all arrays that the call needs (inputs, output buffers, gradient buffers, stacks). The JAX footprint counts the arrays that the user holds plus the outputs and the temporary memory of the program. The scope is the same in principle. Check on one kernel (`results/memory_2026-11-29/MEMORY_V2.md`): the heat3d_step primal gives 16.0 MB (STADE) against 16.4 MB (JAX footprint), and the adjoint gap follows the count of arrays (4 arrays against 3). The other kernels differ more (`MEMV2_tables.md`). I did not check the scope for each kernel.
+- The JAX adjoint differentiates with respect to the arrays that the function reads. The STADE adjoint has gradient buffers for all independents of the role file. The two adjoints do not do the same work.
 
 ## 5. Harness changes H1 to H6
 

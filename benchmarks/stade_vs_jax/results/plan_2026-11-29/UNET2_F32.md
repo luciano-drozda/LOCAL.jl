@@ -13,7 +13,7 @@ Files in this folder:
 - **Float32 is not on par.** STADE is 2.3 to 3.0 times slower than JAX in the primal. It is 2.3 to 4.2 times slower in the adjoint. The gap is far above the limit of 1.10 that the plan proposed.
 - **The cause of the gap is on both sides.** JAX is 2.2 to 2.8 times faster in Float32 than in Float64 (primal) and 3.2 to 4.6 times faster (adjoint). STADE Float32 is 9 to 21 % slower in the primal and 10 to 17 % faster in the adjoint.
 - **Float64 is unchanged.** The gaps in Float64 with the gather are 0.76 to 1.15 (primal) and 0.78 to 1.12 (adjoint).
-- **Memory.** STADE uses 1 to 6 % of the memory of JAX in Float32 and 11 to 55 % in Float64. JAX needs about 1.8 GB in Float32 at every size. I did not find the reason.
+- **Memory.** STADE uses 1 to 6 % of the memory of JAX in Float32 and 11 to 55 % in Float64. JAX needs about 1.8 GB in Float32 at every size. I did not find the reason. **Superseded on 2026-11-29: the JAX figures include compile scratch and unread buffers. See the correction at the start of section 4 and `../memory_2026-11-29/MEMORY_V2.md`. The cause of the 1.8 GB is in `JAX_F32_CAUSES.md`.**
 - **Correctness.** The Float32 plan of STADE matches the CPU at all four sizes, with one exception that I explain in section 5.
 
 ## 2. What ran
@@ -57,6 +57,31 @@ Reading:
 - I do not know why JAX is 3 to 4.6 times faster in the adjoint. A different convolution algorithm is possible. I did not look at the kernels that XLA ran.
 
 ## 4. Memory
+
+> **Correction of 2026-11-29 (later the same day).** The JAX columns of this section came from runs that held unread output buffers on the device. The Float32 values also include the scratch memory of the XLA autotuning (about 1.8 GB). The statements below that use the JAX figures are superseded by this table. The source is `../memory_2026-11-29/MEMORY_V2.md`. The STADE columns do not change.
+>
+> Footprint = bytes on the device before the first call (inputs and cotangents) plus the output bytes and the temporary bytes of the compiled program. It has no compile scratch.
+>
+> | precision | size | program | STADE exact (MB) | JAX peak (MB) | gap | JAX footprint (MB) | gap |
+> |---|---|---|---:|---:|---:|---:|---:|
+> | Float64 | c16_n256 | primal | 61.8 | 456 | 0.135 | 88 | 0.703 |
+> | Float64 | c32_n128 | primal | 33.4 | 273 | 0.122 | 47 | 0.714 |
+> | Float64 | c64_n64 | primal | 29.7 | 285 | 0.104 | 38 | 0.771 |
+> | Float64 | c128_n32 | primal | 67.5 | 217 | 0.312 | 93 | 0.723 |
+> | Float64 | c16_n256 | adjoint | 232.6 | 484 | 0.480 | 223 | 1.044 |
+> | Float64 | c32_n128 | adjoint | 121.3 | 284 | 0.428 | 119 | 1.020 |
+> | Float64 | c64_n64 | adjoint | 86.6 | 271 | 0.320 | 94 | 0.921 |
+> | Float64 | c128_n32 | adjoint | 147.5 | 271 | 0.545 | 202 | 0.729 |
+> | Float32 | c16_n256 | primal | 30.9 | 1826 | 0.017 | 44 | 0.707 |
+> | Float32 | c32_n128 | primal | 16.7 | 1831 | 0.009 | 23 | 0.720 |
+> | Float32 | c64_n64 | primal | 14.8 | 1836 | 0.008 | 25 | 0.603 |
+> | Float32 | c128_n32 | primal | 33.7 | 1893 | 0.018 | 73 | 0.463 |
+> | Float32 | c16_n256 | adjoint | 116.3 | 1840 | 0.063 | 110 | 1.056 |
+> | Float32 | c32_n128 | adjoint | 60.7 | 1828 | 0.033 | 62 | 0.975 |
+> | Float32 | c64_n64 | adjoint | 43.3 | 1843 | 0.023 | 51 | 0.849 |
+> | Float32 | c128_n32 | adjoint | 73.8 | 1895 | 0.039 | 115 | 0.644 |
+>
+> Corrected reading: STADE uses 0.46 to 0.72 of the JAX footprint for the primal in Float32 and 0.64 to 1.06 for the adjoint. In Float64 the values are 0.70 to 0.77 (primal) and 0.73 to 1.04 (adjoint) over the four sizes. The earlier statements "1 to 6 %" and "11 to 55 %" are replaced by these ranges together with the peak gaps of the table.
 
 Exact: STADE arrays alive in the pool plus the bytes that one call allocates. JAX: `peak_bytes_in_use`. Driver: the device memory in use above the baseline. The gap is STADE divided by JAX.
 
@@ -135,5 +160,5 @@ My opinion on option 2: the gather alone will not close the gap. This is an extr
 - The three jobs ran on the same node, but each JAX Float64 value moves by up to 7 % from job to job (section 3).
 - The error of STADE is measured against the CPU. The error of JAX is measured only through norms.
 - The explanation of the c32_n128 anomaly is not proven.
-- The causes of the JAX speed in Float32 and of the JAX memory in Float32 are not known. I did not read the XLA kernels or the XLA settings.
+- The causes of the JAX speed in Float32 and of the JAX memory in Float32 were not known when I wrote this report. They are in `JAX_F32_CAUSES.md` (written later).
 - The configs C and A give the same times, and so do S and T (section 3). The options `primal_outputs = false` and `fresh_gradient = true` have no effect on the time of unet2.

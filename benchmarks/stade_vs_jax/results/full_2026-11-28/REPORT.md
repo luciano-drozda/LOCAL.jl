@@ -1,5 +1,7 @@
 # STADE against JAX on a V100 
 
+> **Correction of 2026-11-29 (memory only).** The JAX memory readings of the job FULLM2 (and of FULLM1) held unread output buffers on the device. This made the JAX memory too high, and so the gaps too favourable to STADE. A second job (`../memory_2026-11-29/`) measured all 42 cases again with the corrected JAX script. The new gaps over the 42 cases (geometric mean) are: primal 0.54 (JAX peak) and 0.70 (resident footprint), adjoint 0.64 and 0.75. Against the JAX peak, STADE uses less in 38 of 42 primal cases (4 ties) and in 29 of 42 adjoint cases (4 ties, 9 cases with more). Against the resident footprint it uses more in 3 primal cases and in 14 adjoint cases. The statement "STADE never uses more memory than JAX" is false. The STADE readings and all time results of this folder do not change. See `../memory_2026-11-29/MEMORY_V2.md`.
+
 - Job on krakengpu1.cluster (Slurm 2102513), 44.6 min. STADE commit 3f49053fe, kit 09c8537385ddddda.
 - Job on krakengpu1.cluster (Slurm 2102518), 54.2 min. STADE commit 3f49053fe, kit 09c8537385ddddda.
 - stade: cuda_jl 6.3.1, driver 12.4.0, julia 1.11.9, runtime 12.4.0
@@ -151,6 +153,8 @@ STADE config C = defaults. Config A = primal_outputs = false with fresh_gradient
 
 ## 4. Memory of the primal
 
+**[Section 4 and section 5 use the old JAX readings. See the correction at the top of this file.]**
+
 Only the inputs are on the device. Two readings. **Exact**: STADE = arrays alive in the pool + bytes that one call allocates; JAX = XLA live-bytes peak (`JAX own`). **Driver**: device memory in use above the baseline, as nvidia-smi shows it. The driver reading is rounded up by the allocators (the CUDA.jl pool chunk is 32 MiB = 33.6 MB, and the XLA pool grows in regions). It also holds one-time library memory. Use the exact gap for small cases. A driver gap is computed only if both readings are at least 34 MB.
 
 | kernel | size | inputs MB | STADE exact MB | JAX own MB | gap exact | STADE driver MB | JAX driver MB | gap driver |
@@ -201,6 +205,8 @@ Only the inputs are on the device. Two readings. **Exact**: STADE = arrays alive
 Geometric-mean primal memory gap: exact **0.47** over 42 cases, driver **0.42** over 23 cases.
 
 ## 5. Memory of the adjoint
+
+**[Superseded, see the correction at the top of this file.]**
 
 Only the inputs, the gradient buffers and the stacks (STADE) or the cotangents (JAX) are on the device. Exact and driver readings as in section 4.
 
@@ -255,8 +261,8 @@ Geometric-mean adjoint memory gap: exact C **0.59**, exact A **0.59** over 41 ca
 
 - Primal runtime: gap 0.530, STADE slower in 6 of 41 cases.
 - Adjoint runtime: gap C 0.791, best 0.615; STADE C slower in 17 of 41 cases.
-- Primal memory: exact gap 0.47 over 42 cases; driver gap 0.42 over 23 cases.
-- Adjoint memory: exact gap C 0.59, A 0.59 over 41 cases; driver gap C 0.45 over 27 cases.
+- Primal memory: exact gap 0.47 over 42 cases; driver gap 0.42 over 23 cases. **[Superseded, see the correction at the top.]**
+- Adjoint memory: exact gap C 0.59, A 0.59 over 41 cases; driver gap C 0.45 over 27 cases. **[Superseded, see the correction at the top.]**
 
 ## 7. Checks and invalid cases
 

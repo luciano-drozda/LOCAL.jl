@@ -84,25 +84,49 @@ def build(st, jx, old, scfg, jc, prec):
     return rows
 
 
+def per_kernel(P, rows, title):
+    P(f"\n### {title}\n")
+    P("Geometric mean over the sizes of a kernel. Max = largest gap over the sizes. The old reading held unread buffers on the device.\n")
+    P("| kernel | program | sizes | old gap | gap, peak | gap, footprint | max gap, peak | max gap, footprint |\n|---|---|---:|---:|---:|---:|---:|---:|")
+    g = defaultdict(list)
+    for x in rows:
+        g[(x["kernel"], x["prog"])].append(x)
+    for (k, prog), v in sorted(g.items()):
+        h = lambda key: [r(x["stade"], x[key]) for x in v]
+        mx = lambda key: max([a for a in h(key) if a] or [None]) if any(h(key)) else None
+        P(f"| {k} | {prog} | {len(v)} | {f(gm(h('old')))} | {f(gm(h('peak')))} | {f(gm(h('foot')))} | {f(mx('peak'))} | {f(mx('foot'))} |")
+
+
 def table(P, rows, title):
     P(f"\n### {title}\n")
-    P("| kernel | size | program | STADE exact (MB) | JAX old peak | old gap | JAX peak | gap | JAX footprint | gap | JAX peak, autotune off | gap | unread bytes left off (MB) |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    P("| kernel | size | program | STADE exact (MB) | JAX old peak | old gap | JAX peak | gap | JAX footprint | gap | JAX peak, autotune off | gap | unread bytes left off (MB) | STADE driver | JAX driver |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for x in rows:
         P(f"| {x['kernel']} | {x['size']} | {x['prog']} | {f(x['stade'], 1)} | {f(x['old'], 1)} | {f(r(x['stade'], x['old']))} | {f(x['peak'], 1)} | {f(r(x['stade'], x['peak']))} | "
-          f"{f(x['foot'], 1)} | {f(r(x['stade'], x['foot']))} | {f(x['peak_a0'], 1)} | {f(r(x['stade'], x['peak_a0']))} | {f(x['unread'], 1)} |")
+          f"{f(x['foot'], 1)} | {f(r(x['stade'], x['foot']))} | {f(x['peak_a0'], 1)} | {f(r(x['stade'], x['peak_a0']))} | {f(x['unread'], 1)} | {f(x['stade_drv'], 1)} | {f(x['drv'], 1)} |")
+
+
+def ltm(g):
+    """cases where STADE uses less (gap below 0.995), ties (0.995 to 1.005) and more (above 1.005)"""
+    return f"{sum(1 for v in g if v < 0.995)} / {sum(1 for v in g if 0.995 <= v <= 1.005)} / {sum(1 for v in g if v > 1.005)}"
 
 
 def summary(P, rows, title):
     P(f"\n### {title}\n")
-    P("Gap = STADE exact / JAX reading, over the cases that have both. Median and geometric mean over the cases. Count = cases where STADE uses less than JAX.\n")
-    P("| program | reading | cases | median gap | geometric mean | min | max | STADE uses less |\n|---|---|---:|---:|---:|---:|---:|---:|")
+    P("Gap = STADE exact / JAX reading, over the cases that have both. Median and geometric mean over the cases. Last column: cases where STADE uses less (gap below 0.995), ties (0.995 to 1.005) and more (above 1.005).\n")
+    P("| program | reading | cases | median gap | geometric mean | min | max | STADE less / tie / more |\n|---|---|---:|---:|---:|---:|---:|---:|")
     for prog in ("primal", "adjoint"):
         for name, key in (("old peak (unread buffers on the device)", "old"), ("peak, default autotuning", "peak"), ("resident footprint", "foot"), ("peak, autotune off", "peak_a0")):
             g = [r(x["stade"], x[key]) for x in rows if x["prog"] == prog]
             g = [v for v in g if v]
             if not g:
                 continue
-            P(f"| {prog} | {name} | {len(g)} | {f(med(g))} | {f(gm(g))} | {f(min(g))} | {f(max(g))} | {sum(1 for v in g if v < 1)} |")
+            P(f"| {prog} | {name} | {len(g)} | {f(med(g))} | {f(gm(g))} | {f(min(g))} | {f(max(g))} | {ltm(g)} |")
+        g = [r(x["stade_drv"], x["drv"]) for x in rows if x["prog"] == prog and (x["stade_drv"] or 0) >= 34 and (x["drv"] or 0) >= 34]
+        if g:
+            P(f"| {prog} | driver reading (both at least 34 MB) | {len(g)} | {f(med(g))} | {f(gm(g))} | {f(min(g))} | {f(max(g))} | {ltm(g)} |")
+    dev = [abs(x["peak_diag"] - x["peak"]) / x["peak"] for x in rows if x["peak"] and x["peak_diag"]]
+    if dev:
+        P(f"\nCross-check: the peak of the memory phase and the peak after 3 calls of the diag phase are two processes of the same program. Largest relative difference over {len(dev)} cases: {max(dev):.3f}. Cases above 0.05: {sum(1 for v in dev if v > 0.05)}.")
 
 
 def main():
@@ -115,6 +139,7 @@ def main():
     rows64 = build(st, jx, old, "C", "J", "Float64")
     P("## 1. Float64, all kernels")
     summary(P, rows64, "Summary")
+    per_kernel(P, rows64, "Each kernel")
     table(P, rows64, "Cases")
     f32 = args_of("--f32-stade")
     if f32:
