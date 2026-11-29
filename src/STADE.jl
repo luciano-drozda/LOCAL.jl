@@ -16411,8 +16411,10 @@ end
 
 # The plan of a forward product whose sums go to a zero scratch array `scratch` at (t - 1) * N + o (descriptor `d` of cgen_contraction_kernel): the gemm adds the products into it.
 function cgen_cublas_forward_plan(d, scratch::Symbol, minwork::Int; beta::Float64 = 1.0)
-    (get(d, :accs, nothing) === nothing && get(d, :terms, nothing) === nothing && get(d, :batchvar, nothing) === nothing && !get(d, :headcol, false) && !get(d, :convk, false)) || return nothing
+    (get(d, :accs, nothing) === nothing && get(d, :terms, nothing) === nothing && !get(d, :convk, false)) || return nothing
     isempty(get(d, :colpre, Any[])) || return nothing
+    get(d, :batchvar, nothing) === nothing || return cgen_cublas_batched() ? cgen_cublas_batched_plan(d, scratch, minwork; beta) : nothing
+    get(d, :headcol, false) && return nothing
     (hasproperty(d.A, :idx) && !hasproperty(d.A, :segs) && !hasproperty(d.B, :segs) && d.rowbase == 1 && d.colbase == 1) || return nothing
     u, cv, v = d.rowvar, d.colvar, d.kvar
     lo = nothing
@@ -16423,6 +16425,83 @@ function cgen_cublas_forward_plan(d, scratch::Symbol, minwork::Int; beta::Float6
     d.kbase === :__ct_lo || return nothing
     cidx = Expr(:call, :+, Expr(:call, :*, Expr(:call, :-, u, 1), d.Nh), cv)
     return cgen_cublas_core(d.A.arr, d.A.idx, d.B.arr, d.B.idx, scratch, cidx, u, cv, v, Dict{Symbol,Any}(u => 1, v => lo, cv => 1), d.Mh, d.Nh, d.Kh, d.extra, minwork; lenC = Expr(:call, :*, d.Mh, d.Nh), beta)
+end
+
+# Opt-in (STADE_CUBLAS_BATCHED=1): a batched forward product (the heads of an attention) goes to one strided-batched cuBLAS call. The default stays the tiled kernel.
+cgen_cublas_batched() = get(ENV, "STADE_CUBLAS_BATCHED", "0") == "1"
+
+# One operand of a strided-batched gemm: the pointer of its first element, the leading dimension, the transpose flag and the conditions under which the matrices exist.
+# `sb` is the stride between two matrices and `nb` their number. The last element read is checked exactly, as the matrices of different heads interleave.
+function cgen_cublas_operand_batched(arr::Symbol, off, rows, cols, sr, sc, sb, nb; len = Expr(:call, :length, arr))
+    if sr == 1
+        ld = sc; srows = rows; scols = cols; tr = false
+    elseif sc == 1
+        ld = sr; srows = cols; scols = rows; tr = true
+    else
+        return nothing
+    end
+    last = Expr(:call, :-, Expr(:call, :+, Expr(:call, :+, off, Expr(:call, :*, sb, Expr(:call, :-, nb, 1))), Expr(:call, :*, ld, Expr(:call, :-, scols, 1)), srows), 1)
+    cond = Expr(:&&, Expr(:&&, Expr(:call, :>=, off, 1), Expr(:call, :<=, last, len)), Expr(:call, :>=, ld, srows))
+    return (ptr = Expr(:call, :pointer, arr, off), ld = ld, tr = tr, stride = sb, cond = cond)
+end
+
+# The plan of a batched forward product (the descriptor has a batch variable, for example the heads of an attention): one cublasDgemmStridedBatched call that writes the sums
+# into the zero or undefined scratch array `scratch` at the flat index of the output element. The call is raw, as the matrices of the heads are slices of a larger matrix
+# (leading dimension d3, stride dh) that a three-dimensional array cannot describe.
+function cgen_cublas_batched_plan(d, scratch::Symbol, minwork::Int; beta::Float64 = 1.0)
+    (hasproperty(d.A, :idx) && !hasproperty(d.A, :segs) && !hasproperty(d.B, :segs) && d.rowbase == 1) || return nothing
+    headcol = get(d, :headcol, false)
+    (headcol || d.colbase == 1) || return nothing
+    u, cv, v, hv = d.rowvar, d.colvar, d.kvar, d.batchvar
+    lo = nothing; dd = nothing
+    for st in d.prelude
+        st.args[1] === :__ct_lo && (lo = st.args[2])
+        st.args[1] === :__ct_D && (dd = st.args[2])
+    end
+    lo === nothing && return nothing
+    d.kbase === :__ct_lo || return nothing
+    nb = d.Bh
+    (nb === nothing || d.Mh === nothing) && return nothing
+    # a head column product: the column variable runs over the whole width, so it stands for (h - 1) * dh + c of the head
+    subcv(e) = e === cv ? Expr(:call, :+, Expr(:call, :*, Expr(:call, :-, hv, 1), d.dhexpr), cv) : (e isa Expr ? Expr(e.head, Any[subcv(x) for x in e.args]...) : e)
+    idxA = headcol ? subcv(d.A.idx) : d.A.idx
+    idxB = headcol ? subcv(d.B.idx) : d.B.idx
+    at = Dict{Symbol,Any}(u => 1, v => lo, cv => 1, hv => 1)
+    if headcol
+        dd === nothing && return nothing
+        cidx = Expr(:call, :+, Expr(:call, :+, Expr(:call, :*, Expr(:call, :-, u, 1), dd), Expr(:call, :*, Expr(:call, :-, hv, 1), d.dhexpr)), cv)
+    else
+        cidx = Expr(:call, :+, Expr(:call, :*, Expr(:call, :+, Expr(:call, :*, Expr(:call, :-, hv, 1), d.Mh), Expr(:call, :-, u, 1)), d.Nh), cv)
+    end
+    fa = cgen_cublas_affine(idxA, Symbol[u, v, hv], at)
+    fb = cgen_cublas_affine(idxB, Symbol[v, cv, hv], at)
+    fc = cgen_cublas_affine(cidx, Symbol[u, cv, hv], at)
+    (fa === nothing || fb === nothing || fc === nothing) && return nothing
+    M, N, K = d.Mh, d.Nh, d.Kh
+    lenC = Expr(:call, :*, Expr(:call, :*, M, N), nb)
+    oa = cgen_cublas_operand_batched(d.A.arr, fa.off, M, K, fa.co[1], fa.co[2], fa.co[3], nb)
+    ob = cgen_cublas_operand_batched(d.B.arr, fb.off, K, N, fb.co[1], fb.co[2], fb.co[3], nb)
+    swap = fc.co[1] != 1
+    oc = swap ? cgen_cublas_operand_batched(scratch, fc.off, N, M, fc.co[2], fc.co[1], fc.co[3], nb; len = lenC) :
+                cgen_cublas_operand_batched(scratch, fc.off, M, N, fc.co[1], fc.co[2], fc.co[3], nb; len = lenC)
+    (oa === nothing || ob === nothing || oc === nothing) && return nothing
+    cb(x) = Expr(:., Expr(:., :CUDA, QuoteNode(:CUBLAS)), QuoteNode(x))
+    op(t) = cb(t ? :CUBLAS_OP_T : :CUBLAS_OP_N)
+    fn = cb(:cublasDgemmStridedBatched)
+    handle = Expr(:call, cb(:handle))
+    # the column-major product of the call: C(m x n) = op(A) op(B); with a row-major output the call computes the transpose, which swaps the operands
+    first, second = swap ? (ob, oa) : (oa, ob)
+    fl(t) = swap ? !t : t
+    m, n = swap ? (N, M) : (M, N)
+    call = Expr(:call, fn, handle, op(fl(first.tr)), op(fl(second.tr)), m, n, K, 1.0, first.ptr, first.ld, first.stride, second.ptr, second.ld, second.stride, beta, oc.ptr, oc.ld, oc.stride, nb)
+    work = Expr(:call, :*, Expr(:call, :*, Expr(:call, :*, Expr(:call, :Float64, M), Expr(:call, :Float64, N)), Expr(:call, :Float64, K)), Expr(:call, :Float64, nb))
+    cond = Expr(:&&, Expr(:&&, oa.cond, ob.cond), oc.cond)
+    cond = Expr(:&&, cond, Expr(:call, :>=, work, Float64(minwork)))
+    for x in (M, N, K, nb)
+        cond = Expr(:&&, Expr(:call, :>, x, 0), cond)
+    end
+    cond = Expr(:&&, cond, d.extra === nothing ? true : d.extra)
+    return (cond = cgen_cublas_simp(cond), call = cgen_cublas_simp(call))
 end
 
 # The stage of an adjoint kernel (built with the sum of the products alone)
@@ -16453,9 +16532,6 @@ end
 # Frees a scratch array of a contraction twin at once. The free is ordered on the stream, so the queued kernels still read it.
 cgen_free_scratch(sc::Symbol) = Expr(:call, Expr(:., :CUDA, QuoteNode(:unsafe_free!)), sc)
 
-# Adds the contraction twin of every kernel that has one and wraps the launch statement: the twin when its condition holds, the statement as it was otherwise.
-# A forward product gets one tiled kernel. An adjoint product gets a kernel that stores the seeds in a scratch array (allocated by the host function) and one
-# tiled kernel per atomic statement.
 # The launches of a host function by kernel name: how many in all (nlaunch) and how many outside every loop, closure and try block (ntop).
 function cgen_launch_counts(host::Expr, launch_macro)
     nlaunch = Dict{Symbol,Int}(); ntop = Dict{Symbol,Int}()
@@ -16486,10 +16562,15 @@ cgen_keep_forward() = get(ENV, "STADE_KEEP_FORWARD", "0") == "1"
 function cgen_cublas_signature(plan, scratch::Symbol)
     sub(e) = e === scratch ? :__SC : (e isa Expr ? Expr(e.head, Any[sub(x) for x in e.args]...) : e)
     c = plan.call
-    (c isa Expr && c.head === :call && length(c.args) == 8) || return nothing
-    return sub(Expr(:call, c.args[1:6]..., c.args[8]))
+    # gemm!: beta is the seventh element. cublasDgemmStridedBatched: beta is the fifteenth.
+    (c isa Expr && c.head === :call && length(c.args) in (8, 19)) || return nothing
+    bpos = length(c.args) == 8 ? 7 : 15
+    return sub(Expr(:call, Any[c.args[i] for i in eachindex(c.args) if i != bpos]...))
 end
 
+# Adds the contraction twin of every kernel that has one and wraps the launch statement: the twin when its condition holds, the statement as it was otherwise.
+# A forward product gets one tiled kernel. An adjoint product gets a kernel that stores the seeds in a scratch array (allocated by the host function) and one
+# tiled kernel per atomic statement.
 function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin::Int = cgen_contraction_min(), cublas::Int = 0, keep_forward::Bool = cgen_keep_forward())
     fwd = Dict{Symbol,Any}()
     nar = Dict{Symbol,Any}()
@@ -16504,11 +16585,11 @@ function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin
         d = cgen_contraction_kernel(k; cmin)
         if d !== nothing
             fwd[nm] = cgen_contraction_emit(d; cmin)
-            if cublas > 0 && get(d, :accs, nothing) === nothing && get(d, :batchvar, nothing) === nothing
+            if cublas > 0 && get(d, :accs, nothing) === nothing
                 sc = Symbol("__cfs_", nm)
                 kf = cgen_cublas_forward(k, sc)
                 cpf = kf === nothing ? nothing : cgen_cublas_forward_plan(d, sc, cublas; beta = 0.0)
-                cpf === nothing || (fcub[nm] = (kdef = kf.kdef, name = kf.name, plan = cpf, scratch = sc, size = Expr(:call, :*, d.Mh, d.Nh)))
+                cpf === nothing || (fcub[nm] = (kdef = kf.kdef, name = kf.name, plan = cpf, scratch = sc, size = get(d, :batchvar, nothing) === nothing ? Expr(:call, :*, d.Mh, d.Nh) : Expr(:call, :*, Expr(:call, :*, d.Mh, d.Nh), d.Bh)))
             end
             # a single sum of an output 16 to 32 wide: a tile of 16 or 32 columns (a 64-wide tile wastes 50 to 75 percent of its products)
             # a convolution with 16 or 32 output channels (the rows): a tile of 16 or 32 rows
