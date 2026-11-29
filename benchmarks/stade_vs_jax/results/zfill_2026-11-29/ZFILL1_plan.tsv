@@ -1,0 +1,13 @@
+stade	C	heat3d_step	-	time
+stade	Z	heat3d_step	-	time
+stade	A	heat3d_step	-	time
+stade	Y	heat3d_step	-	time
+stade	C	burgers2d_step	-	time
+stade	Z	burgers2d_step	-	time
+stade	A	burgers2d_step	-	time
+stade	Y	burgers2d_step	-	time
+stade	Y	heat3d_multi	-	time
+stade	C	heat3d_step	bench_8e6	prof_adjoint
+stade	C	burgers2d_step	bench_16e6	prof_adjoint
+stade	A	heat3d_step	bench_8e6	prof_adjoint
+stade	A	burgers2d_step	bench_16e6	prof_adjoint

@@ -1,0 +1,17 @@
+{
+ "stade_commit": "a196fab6aabeeee6f953294a7842e314ca61a1c1",
+ "stade_dirty": false,
+ "kit_hash": "63700b17892cbba9",
+ "built_utc": "2026-11-29T19:08:46Z",
+ "phases": [
+  "time",
+  "mem_primal",
+  "mem_adjoint"
+ ],
+ "kernels": [
+  "burgers2d_step",
+  "heat3d_multi",
+  "heat3d_step"
+ ],
+ "limit_min": 90
+}

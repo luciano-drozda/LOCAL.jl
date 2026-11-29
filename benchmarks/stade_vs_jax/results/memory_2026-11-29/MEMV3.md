@@ -46,7 +46,7 @@ Gaps, STADE over JAX. The STADE times are those of FULLT4 (v0.6.48). I did not r
 Three cases changed side: burgers2d_step 16e6 with C (0.91 to 1.24), heat3d_step 8e6 with best (0.79 to 1.23) and mlp3 3M with best (0.97 to 1.05).
 About 2 % of the change of each adjoint gap is noise between jobs (the primal control). The rest is the protocol.
 
-Open question. The role files of STADE list the output buffers as independents. The STADE adjoint may therefore also compute a gradient for an output buffer that the kernel never reads. The JAX adjoint no longer does. The two adjoints do not do the same work. I did not check this in the STADE code. If STADE does that work, the adjoint gaps above are too high for STADE. The same question may relate to the 4 arrays against 3 in the heat3d_step adjoint memory. I did not check that either.
+Open question. The role files of STADE list the output buffers as independents. The STADE adjoint may therefore also compute a gradient for an output buffer that the kernel never reads. The JAX adjoint no longer does. The two adjoints do not do the same work. I checked it afterwards: see `../zfill_2026-11-29/ZFILL.md`. The STADE adjoint does zero the cotangent of the output buffers, and that costs 13 to 19 % of the config A adjoint time in heat3d_step and burgers2d_step. The 4 arrays against 3 are dead output buffers of the config A adjoint. If STADE does that work, the adjoint gaps above are too high for STADE. The same question may relate to the 4 arrays against 3 in the heat3d_step adjoint memory. I did not check that either.
 
 ## 3. euler2d_step at 16e6
 

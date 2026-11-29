@@ -233,7 +233,7 @@ Report script: `python3 cluster/mem_report2.py --stade FULLM2_mem.json --jax JOB
 Limits of R3:
 - The footprint is a lower bound of the peak. The two differ in small cases (euler2d_step at 1e5, primal: temporary memory 16.8 MB, largest allocation of the first call 33.6 MB) and where the compile allocates scratch (convolution, matrix products). `arguments` of `memory_analysis()` is not used, because a linear program does not need its input and the user still holds it.
 - The STADE exact reading counts all arrays that the call needs (inputs, output buffers, gradient buffers, stacks). The JAX footprint counts the arrays that the user holds plus the outputs and the temporary memory of the program. The scope is the same in principle. Check on one kernel (`results/memory_2026-11-29/MEMORY_V2.md`): the heat3d_step primal gives 16.0 MB (STADE) against 16.4 MB (JAX footprint), and the adjoint gap follows the count of arrays (4 arrays against 3). The other kernels differ more (`MEMV2_tables.md`). I did not check the scope for each kernel.
-- The JAX adjoint differentiates with respect to the arrays that the function reads. The STADE adjoint has gradient buffers for all independents of the role file. The two adjoints do not do the same work.
+- The JAX adjoint differentiates with respect to the arrays that the function reads. The STADE adjoint has gradient buffers for all independents of the role file. The two adjoints do not do the same work. Measured in `results/zfill_2026-11-29/ZFILL.md`: the STADE adjoint zeroes the cotangent of every output buffer, and for heat3d_step and burgers2d_step that costs 13 to 19 % of the config A time.
 
 ## 5. Harness changes H1 to H6
 
