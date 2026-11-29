@@ -25,7 +25,8 @@ removed, zeroed, edited = [], set(), {}
 for m in re.finditer(r"^function (cuda_kernel_%s_b_\d+!)\(.*?^end\n" % re.escape(name), src, re.S | re.M):
     kname, body = m.group(1), m.group(0)
     lines = [l.strip() for l in body.splitlines()[1:-1]]
-    assigns = [l for l in lines if re.match(r"\w+\[[^\]]*\] = ", l)]
+    # every statement that changes an array element: plain store, compound store, or atomic add (`CUDA.@atomic x[k] += v`)
+    assigns = [l for l in lines if re.match(r"(CUDA\.@atomic\s+)?\w+\[.*\]\s*[-+*/]?= ", l)]
     other = [l for l in assigns if not re.match(r"\w+\[[^\]]*\] = 0\.0$", l)]
     arrs = {l.split("[")[0] for l in assigns}
     if assigns and not other and arrs <= want:
