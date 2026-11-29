@@ -353,3 +353,11 @@ Recommendation: yes, with these limits.
 - The profile tool `ncu` failed on these kernels, so no hardware counter is available. Step 1 uses `nsys` only.
 - Even a perfect route may not remove the full gap in Case T, because the other kernels also differ (Section 2).
 - The JAX convolution kernels may run in a CUDA graph. The trace may then show them in a different form. PROF3 used `--cuda-graph-trace=node` to list them.
+
+
+## Status of 2026-11-29 (added after the work)
+
+- Step 1 and Step 2: done (`results/plan_2026-11-28/STEP1_STEP2.md`).
+- Route T-B (keep the forward product): done as an opt-in (`STADE_KEEP_FORWARD=1`, v0.6.62, default unchanged). The adjoint at d1024 is 7 percent faster (22.17 to 20.55 ms). With config A the gap to JAX goes from 1.19 to 1.10. The memory peak is lower. The gradient agrees to 3e-16. Tests: `test/validate_keep_forward.jl`. The GPU corpus gives 652 of 656 checks (only `idm_dup_write`). Results: `KEEP1.md`, `TILE2.md`.
+- Tile parameters for the unet2 primal: no variant gives the gain (`TILE2.md`). STADE_TILE_TK = 8 gives wrong gradients at c16_n256 (cause not known).
+- Open: attention-type repeats A8 and A11, tiled attention speed (Route T-A), and the convolution twin speed (Route U-B, Step 3 micro-benchmark).
