@@ -23,7 +23,7 @@ I tested one cause: a warm L2 cache after repeated launches. A flush of 64 MB be
 ## Findings
 
 1. **The twin choice is not the cause (route U-A).** Summed over the 10 layers, the best forced twin of each layer is 0.4 % (c16), 4 % (c32), 4 % (c64) and 0.2 % (c128) faster than the twin that the chain picks.
-2. **The gather is the main cost of the twin (route U-B).** The same tile engine on a dense product of the same shape is 1.3 to 2.1 times faster than the convolution twin with the same tile. For the 64 x 64 tile the ratio is 1.8 to 2.2. The dense twin reaches 3.6 to 4.0 TFLOP/s at P = 4096. The convolution twin reaches 1.2 to 2.0 TFLOP/s. The tiles with 16 or 32 rows exist only for the convolution, so the dense comparison covers the layers with M of 64 or more (28 of 40 pairs have one). The cause inside the gather is not measured. The generated code (`cuda_kernel_unet2_b_9_m32_t!`) computes the window index of every loaded element in every K step: a split of k into (ci, ky, kx), two clamps, the upsampling, and a branch for the concatenation. My reading is that the integer work is about as large as the floating-point work. I did not test this. A hand-edited variant of the twin would test it.
+2. **The gather is the main cost of the twin (route U-B).** The same tile engine on a dense product of the same shape is 1.3 to 2.2 times faster than the convolution twin with the same tile (median 1.6 for the 16-pixel tile, 1.5 for the 32-pixel tile and 1.8 for the 64 x 64 tile). For the layers with P = 4096 and K of 288 or more, the dense twin reaches 3.6 to 4.05 TFLOP/s. The best convolution tile reaches 2.0 to 2.2 TFLOP/s. The tiles with 16 or 32 rows exist only for the convolution, so the dense comparison covers the layers with M of 64 or more (28 of the 40 layer-size cases). The cause inside the gather is not measured. The generated code (`cuda_kernel_unet2_b_9_m32_t!`) computes the window index of every loaded element in every K step: a split of k into (ci, ky, kx), two clamps, the upsampling, and a branch for the concatenation. My reading is that the integer work is about as large as the floating-point work. I did not test this. A hand-edited variant of the twin would test it.
 3. **im2col + cuBLAS wins where the output has 64 or more channels.** The sum over the 10 layers, against the chain twins in the same job:
 
    | size | chain twins | im2col for every layer | faster of the two for each layer |
@@ -42,7 +42,7 @@ I tested one cause: a warm L2 cache after repeated launches. A flush of 64 MB be
 | Route | Verdict |
 |---|---|
 | U-A twin choice | Closed. At most 4 % of the sum, and the chain is already near the best twin. |
-| U-B twin speed (the gather) | Open and the most promising for c16_n256 and c32_n128. The gather costs 1.3 to 2.1 times the dense tile time. A cheaper gather helps every size. |
+| U-B twin speed (the gather) | Open and the most promising for c16_n256 and c32_n128. The gather costs 1.3 to 2.2 times the dense tile time. A cheaper gather helps every size. |
 | New: im2col + cuBLAS for the layers with 64 or more output channels | A gain of 2 times at c64_n64 and c128_n32 for the primal, none at c16_n256. It changes the design of STADE (a new scratch array and two extra kernels for each convolution), so it needs the owner. |
 | U-C other kernels, U-D idle time | Closed in Step 2. |
 
