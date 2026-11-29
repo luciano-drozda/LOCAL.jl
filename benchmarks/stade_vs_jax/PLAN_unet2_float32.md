@@ -1,6 +1,6 @@
 # Plan: unet2 in Float32, STADE against JAX (2026-11-29)
 
-Owner: Luciano Drozda. Author: Claude. Status: plan only. No step is done.
+Owner: Luciano Drozda. Author: Claude. Status: steps 1 to 4 done on 2026-11-29. Result: `results/plan_2026-11-29/UNET2_F32.md`. The Float32 gap is 2.3 to 4.2. The owner decision of section 8 is open.
 
 ## 1. Purpose
 
