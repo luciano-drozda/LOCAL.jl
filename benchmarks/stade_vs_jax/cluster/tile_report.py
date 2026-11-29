@@ -7,7 +7,7 @@ j = json.load(open(sys.argv[1])); runs = [r for r in j["runs"] if isinstance(r.g
 tab = {}
 for r in runs:
     for x in r["result"].get("results", []):
-        if x.get("size") == "tiny": continue
+        if x.get("size") == "tiny" or "primal" not in x: continue
         tab.setdefault((r["kernel"], x["size"]), {})[r["config"]] = x
 def rel(a, b):
     try: return max(abs(float(a[k]) - float(b[k])) / max(abs(float(b[k])), 1e-300) for k in ("grad_sum_str", "grad_abs_str", "grad_sq_str"))

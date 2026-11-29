@@ -12,7 +12,7 @@ include(joinpath(@__DIR__, "sabotage_run.jl"))
 #   - the default plan has no batched call, and is the same text with STADE_CUBLAS_BATCHED=0;
 #   - with the variable on, the forward products and the adjoint stages run as batched calls, the outputs agree with the default run to 1e-12 and nothing conflicts;
 #   - with the keep route too, the adjoint stages read the forward scratch arrays: one batched call fewer for each kept variable, the same outputs;
-#   - a threshold above the work keeps every tile twin and the plain kernels, and the outputs agree;
+#   - a threshold above the work keeps every tile twin and the plain kernels, and the outputs agree; a threshold between the work of one head and of all heads runs the batched calls;
 #   - the arrays have exactly the length of the kernel (the last head of the value block ends at the last element of qkv): the batched call still runs.
 # SABOTAGE edits of the plan, each of which one check must catch. Three guards have no sabotage entry because the kernel cannot reach them: the array length check (a kernel that reads
 # past its array fails in its plain version too), the leading dimension check and the row count check of the descriptor.
@@ -101,6 +101,11 @@ function kb_unit_checks()
     big = typemax(Int) ÷ 2
     h = kb_run(c, big)
     check(kb_nbat(h) == 0 && con_relerr(h, d) <= 1e-12, "a threshold above the work: no batched call, the tile twins run, outputs agree")
+    # a threshold between the work of one head and of all heads: the work counts the batch, so the batched calls run
+    mid = 15000
+    check(33 * 33 * 8 < mid < 3 * 33 * 33 * 8, "the test sizes put the threshold $mid between the work of one head and of all heads")
+    m = kb_run(c, mid)
+    check(kb_nbat(m) >= 2 && con_relerr(m, d) <= 1e-12, "a threshold between one head and all heads: $(kb_nbat(m)) batched calls")
     # other sizes: the head width, the head count and the length of the sequence
     for (tt, nh, dh) in ((33, 3, 8), (17, 4, 5), (40, 2, 16))
         c2 = kb_case(2; tt, nh, dh)
