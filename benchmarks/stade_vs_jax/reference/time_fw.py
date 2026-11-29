@@ -8,7 +8,9 @@ Phases:
   mem_primal  only the inputs are on the device. First call, 3 calls, memory reading. No timing.
   mem_adjoint the inputs and the cotangents are on the device. First call, 3 calls, memory reading. No timing.
   prof_primal, prof_adjoint  First call, 2 warm-up calls, then 3 calls between cuProfilerStart and cuProfilerStop (through the CUDA driver library),
-              so that nsys or ncu with a capture range = profiler API records only these calls. No timing, no memory reading."""
+              so that nsys or ncu with a capture range = profiler API records only these calls. No timing, no memory reading.
+  diag_primal, diag_adjoint  Compile ahead of time and read the compiled program (convolution algorithms, workspace, memory_analysis), the memory
+              statistics at four stages, and the time of the compiled program (jax_diag.py). Set XLA_FLAGS for a variant."""
 import argparse, gc, json, os, platform, subprocess, sys, time
 import numpy as np
 
@@ -112,7 +114,7 @@ def run_jax(meta, args, roles, warmup, reps, phase):
     primal = jax.jit(outs)
     adjoint = jax.jit(lambda xs, cot: jax.vjp(outs, xs)[1](cot)[0])
     cot = None
-    if phase in ("time", "mem_adjoint", "prof_adjoint"):
+    if phase in ("time", "mem_adjoint", "prof_adjoint", "diag_adjoint"):
         rng = np.random.default_rng(7)
         oshapes = [shp[k].shape for k in outk]
         cot = tuple(jax.device_put(rng.standard_normal(int(np.prod(sh))).astype(DT)).reshape(sh) for sh in oshapes)
@@ -123,8 +125,14 @@ def run_jax(meta, args, roles, warmup, reps, phase):
             "mem_primal": (("primal", primal, (xs,)),),
             "mem_adjoint": (("adjoint", adjoint, (xs, cot)),),
             "prof_primal": (("primal", primal, (xs,)),),
-            "prof_adjoint": (("adjoint", adjoint, (xs, cot)),)}[phase]
+            "prof_adjoint": (("adjoint", adjoint, (xs, cot)),),
+            "diag_primal": (("primal", primal, (xs,)),),
+            "diag_adjoint": (("adjoint", adjoint, (xs, cot)),)}[phase]
     for name, fn, a in todo:
+        if phase.startswith("diag"):
+            import jax_diag
+            res.update(jax_diag.run(jax, fn, a, name, reps=reps, warmup=warmup))
+            continue
         t0 = time.perf_counter(); r = fn(*a); jax.block_until_ready(r); first = time.perf_counter() - t0
         if name == "primal":
             # norms of the outputs: the check of a float32 run against a float64 run on the same inputs
@@ -168,7 +176,7 @@ def run_jax(meta, args, roles, warmup, reps, phase):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--case", required=True); p.add_argument("--roles", required=True)
-    p.add_argument("--phase", default="time", choices=["time", "mem_primal", "mem_adjoint", "prof_primal", "prof_adjoint"])
+    p.add_argument("--phase", default="time", choices=["time", "mem_primal", "mem_adjoint", "prof_primal", "prof_adjoint", "diag_primal", "diag_adjoint"])
     p.add_argument("--warmup", type=int, default=5); p.add_argument("--reps", type=int, default=30)
     o = p.parse_args()
     meta, args = load_case(o.case)

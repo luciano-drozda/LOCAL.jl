@@ -27,7 +27,7 @@ ap.add_argument("--max-sizes", type=int, default=0); ap.add_argument("--no-stade
 ap.add_argument("--configs", default="C,A"); ap.add_argument("--jax-configs", default="J"); ap.add_argument("--plan-file"); ap.add_argument("--limit-min", type=int, default=120); ap.add_argument("--stade-tmo", type=int, default=1800); ap.add_argument("--jax-tmo", type=int, default=500)
 o = ap.parse_args()
 phases = o.phases.split(",")
-bad = [p for p in phases if p not in ("time", "mem_primal", "mem_adjoint", "prof_primal", "prof_adjoint", "ncu_adjoint")]
+bad = [p for p in phases if p not in ("time", "mem_primal", "mem_adjoint", "prof_primal", "prof_adjoint", "ncu_adjoint", "diag_primal", "diag_adjoint")]
 if bad: sys.exit(f"unknown phase {bad}")
 fplan = [l.rstrip("\n").split("\t") for l in open(o.plan_file) if l.strip() and not l.startswith("#")] if o.plan_file else None
 if fplan:
@@ -73,7 +73,7 @@ elif not o.no_stade:
 if not o.no_jax and not fplan:
     for k in kernels:
         for jc in o.jax_configs.split(","):
-            if jc not in ("J", "J32"): sys.exit(f"unknown JAX config {jc}")
+            if jc not in ("J", "J32", "Ja0", "J32a0"): sys.exit(f"unknown JAX config {jc}")
             for s in SZ[k][:o.max_sizes or None]: plan.append(("jax", jc, k, s, ",".join(phases)))
 plan_txt = "".join("\t".join(r) + "\n" for r in plan)
 open(f"{B}/plan.tsv", "w").write(plan_txt); open(f"{out}/plan.tsv", "w").write(plan_txt)
