@@ -138,7 +138,7 @@ The runs do not flush the GPU caches. STADE copies the inputs back between calls
 
 ### 4.1 What the reading is
 
-The protocol takes two readings of each peak. The **driver reading** is the device memory in use for the whole GPU. The **exact reading** counts the bytes of the live arrays. Section 4.2 defines both. The allocators of both frameworks round the driver reading up, so the exact reading is the one to use for small cases (section 4.5).
+The protocol takes several readings of each peak. The **driver reading** is the device memory in use for the whole GPU. The **exact reading** counts the bytes of the live arrays. Section 4.2 defines both. The allocators of both frameworks round the driver reading up, so the exact reading is the one to use for small cases (section 4.5). Since 2026-11-29 the JAX side has three exact readings, because the plain JAX peak includes memory that the program does not need (section 4.6). Never report one JAX reading alone.
 
 The driver reading is the device memory in use for the whole GPU. The driver reports it. The reading minus the baseline is the memory that the case uses.
 
@@ -160,7 +160,10 @@ The reading counts all device memory of the process. It includes the memory that
 | `mem_peak_primal_mb` | The reading after the primal calls, minus `mem0`. The process holds the inputs of the primal only. |
 | `mem_peak_adjoint_mb` | The reading after the adjoint calls, minus `mem0`. The process holds the data of the adjoint (see 4.3). |
 | `stack_mb`, `grad_mb` | STADE only. The size of the stacks and of the gradient buffers. |
-| `peak_mb` | JAX only. The XLA live-bytes peak (`peak_bytes_in_use`). It is an exact reading. It has no region rounding. It counts the XLA buffers only. |
+| `peak_mb` | JAX only. The XLA live-bytes peak (`peak_bytes_in_use`). It is an exact reading. It has no region rounding. It counts the XLA buffers only. It counts from the start of the process, so it includes the scratch memory of the compile (convolution autotuning, section 4.6). |
+| `unread_names`, `unread_mb` | JAX only. The arrays of the case that the JAX function never reads, and their bytes. The memory and diag phases leave them off the device (section 4.6). |
+| footprint | JAX only. `memory_analysis()` of the compiled program: argument bytes plus output bytes plus temporary bytes (phases `diag_primal` and `diag_adjoint`). |
+| peak, autotune off | JAX only. `peak_bytes_in_use` after 3 calls of the program compiled with `XLA_FLAGS=--xla_gpu_autotune_level=0` (configs `Ja0` and `J32a0`). |
 | `live_inputs_mb`, `live_setup_mb` | STADE only. Bytes of the arrays alive in the CUDA.jl pool (`CUDA.used_memory()`), after the inputs, and after the inputs, gradient buffers and stacks. These are exact. |
 | `peak_exact_primal_mb`, `peak_exact_adjoint_mb` | STADE only. The live bytes plus the bytes that one call allocates (`CUDA.@allocated`). This is an upper bound of the exact peak. It is the STADE counterpart of the JAX `peak_mb`. |
 
@@ -174,8 +177,8 @@ This procedure measures each peak in its own phase and its own run.
 
 | Phase | STADE data on the device | JAX data on the device |
 |---|---|---|
-| `mem_primal` | The inputs. Nothing else. | The inputs. Nothing else. |
-| `mem_adjoint` | The inputs, the gradient buffers and the stacks. | The inputs and the cotangents. |
+| `mem_primal` | The inputs and the output buffers. Nothing else. | The arrays that the function reads. Nothing else. |
+| `mem_adjoint` | The inputs, the output buffers, the gradient buffers and the stacks. | The arrays that the function reads, and the cotangents. |
 
 The adjoint of each framework needs its own extra arrays. They belong to the adjoint peak. They do not belong to the primal peak.
 
@@ -205,6 +208,29 @@ Before the first measured size, a STADE memory run makes one throwaway pass on t
 4. The driver readings include one-time memory, such as loaded GPU modules and libraries (see the throwaway pass in section 4.4).
 5. The two instruments read the same driver quantity.
 6. For these reasons the report computes a driver gap only if both driver readings are at least 34 MB. It computes the exact gap (STADE `peak_exact_*` against JAX `peak_mb`) for every case. The two exact readings are not identical in scope: the STADE reading counts CUDA.jl pool arrays, and the JAX reading counts XLA buffers. Decision D7 chooses the headline.
+
+### 4.6 JAX readings, version 2 (added 2026-11-29)
+
+Two defects of the first protocol, both found on 2026-11-29. Both made the JAX memory too high.
+
+1. **Unread buffers.** The case files hold every array of the STADE kernel, the output buffers included. A STADE kernel writes into them. The JAX function makes its own outputs and never reads these buffers. The first protocol put them on the device anyway. JAX then held an unread copy of its outputs. On the CPU, for 11 of the 14 kernels the unread bytes equal the bytes of the JAX outputs (`tools/test_jax_unread.py`). For unet2 at the check size, 13 of 16 arrays (49 % of the bytes) are unread.
+2. **Compile scratch.** `peak_bytes_in_use` counts from the start of the process. XLA tries convolution algorithms during the compile and allocates scratch memory for them. For unet2 in Float32 the peak is 1.8 GB while the compiled primal needs 12.8 MB of temporary memory at c16_n256 (`results/plan_2026-11-29/JAX_F32_CAUSES.md`).
+
+Rules, from this version on:
+
+| Rule | Text |
+|---|---|
+| R1 | The JAX memory and diag phases leave unread arrays off the device and out of the differentiated set (`unread_names` in `time_fw.py`). The time phases do not change. |
+| R2 | The report gives three JAX readings for each case: the peak with the default autotuning, the footprint from `memory_analysis()`, and the peak with autotuning off. It gives the STADE gap for each. |
+| R3 | The footprint is the main reading. It does not depend on the history of the process. The peak with autotuning off is the memory of another program, because JAX may select other algorithms. Say so next to the number. |
+| R4 | The driver reading stays as a second column. It includes the pool that the allocator keeps after the compile. |
+| R5 | A statement about memory in a report or in the README names the reading it uses. |
+| R6 | Each JAX memory run records `unread_names` and `unread_mb`. Check G6 expects the input memory without the unread bytes. |
+| R7 | Run `tools/test_jax_unread.py` after any change of `time_fw.py` or `jax_ref.py`. It checks that the norms of the outputs and of the gradients do not change when the unread arrays are left off. Its sabotage case names a read array as unread. The run must fail or change the norms. |
+
+Report script: `python3 cluster/mem_report2.py --stade FULLM2_mem.json --jax JOB.json --old FULLM2_mem.json --out TABLES.md`. Plan of the jobs: for each case, `J` with the phases `mem_primal`, `mem_adjoint`, `diag_primal`, `diag_adjoint`, and `Ja0` with `diag_primal` and `diag_adjoint`.
+
+Limit of R3: the footprint and the STADE exact reading have the same scope in principle (arrays that the program needs, no code, no library memory). I checked the scope on unet2 only. For the adjoint, STADE exact (232.6 MB) and the JAX footprint (234.8 MB) agree at c16_n256 in Float64. For the primal they differ by the temporary memory of JAX (25.6 MB). This is a real difference between the two programs.
 
 ## 5. Harness changes H1 to H6
 
@@ -382,7 +408,7 @@ Each decision has a recommendation. The owner decides.
 | D4 | STADE config `A` for the adjoint memory | Measure `A` and `C`. Measure the primal memory with `C` only. | Config `A` is the setting that targets memory. The comparison with JAX is incomplete without it. The cost is 14 more STADE runs. Config `A` does not change the primal code. |
 | D5 | Scope of JAX styles | Keep `jit` only in this benchmark. | STADE runs with `checkpoint = false`. A `jax.checkpoint` or `lax.scan` variant is fair only against STADE with `checkpoint = true`. That is a separate study with its own cases. Do it as a follow-up if a reviewer asks. |
 | D6 | Launch approval | Approve in two steps. First, run a smoke job on the V100: one kernel (for example `heat3d_step`), all phases, both frameworks, and one repeated `time` phase. Then approve the full launch. | The smoke job checks G1 to G9. It measures the real duration of a memory run. It confirms the primal-memory fix. The repeated phase checks the 5 % noise limit, which is a working value. |
-| D7 | Headline for memory | Use the exact gap (STADE `peak_exact_*` against JAX `peak_mb`) as the headline. Report the driver gap as the second reading. | The driver readings are rounded up by the allocators and hold one-time library memory, so they cannot resolve small cases. The driver reading shows what `nvidia-smi` shows to a user, and it is the right reading for large cases. The exact readings differ in scope (CUDA.jl pool arrays against XLA buffers). |
+| D7 | Headline for memory | Use the exact gap (STADE `peak_exact_*`) against the JAX footprint as the headline, and give the JAX peaks beside it (section 4.6). Report the driver gap as the second reading. | The driver readings are rounded up by the allocators and hold one-time library memory, so they cannot resolve small cases. The driver reading shows what `nvidia-smi` shows to a user, and it is the right reading for large cases. The exact readings differ in scope (CUDA.jl pool arrays against XLA buffers). |
 
 Do not launch the full benchmark until the owner approves it.
 
