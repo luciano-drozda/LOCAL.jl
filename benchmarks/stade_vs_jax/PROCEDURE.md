@@ -220,7 +220,7 @@ Rules, from this version on:
 
 | Rule | Text |
 |---|---|
-| R1 | The JAX memory and diag phases leave unread arrays off the device and out of the differentiated set (`unread_names` in `time_fw.py`). The time phases do not change. |
+| R1 | The JAX memory and diag phases leave unread arrays off the device and out of the differentiated set (`unread_names` in `time_fw.py`). The time phase does the same from 2026-11-29 (job MEMV3). In the old time phase, the JAX adjoint also differentiated the unread output buffers and wrote zero gradients for them. Same method, same executable, the diag phase adjoint was 7 % faster (geometric mean over 41 cases, up to 37 %). |
 | R2 | The report gives three JAX readings for each case: the peak with the default autotuning, the resident footprint, and the peak with autotuning off. It gives the STADE gap for each, and counts the cases where STADE uses less, ties (within 0.5 %) and uses more. |
 | R3 | Quote the gap as a range between the JAX peak and the resident footprint. Do not quote one reading alone. The peak is what the JAX process used, with the compile scratch. The footprint is what the program needs, and it does not depend on the history of the process. The peak with autotuning off is the memory of another program, because JAX may select other algorithms. Say so next to the number. |
 | R4 | The driver reading stays as a second column. It includes the pool that the allocator keeps after the compile. |

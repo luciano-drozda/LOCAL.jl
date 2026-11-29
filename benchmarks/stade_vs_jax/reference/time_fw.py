@@ -99,9 +99,10 @@ def run_jax(meta, args, roles, warmup, reps, phase):
     f = FUNCS[meta["kernel"]]
     jax.block_until_ready(jnp.zeros(1) + 1)       # context and runtime start-up
     mem0 = smi_mb()
-    # memory and diag phases: an array that the function never reads stays off the device (it would count as memory that JAX does not need)
+    # an array that the function never reads stays off the device (it would count as memory that JAX does not need).
+    # The time phase does the same since 2026-11-29, so that it holds the same arrays as the memory phases (the call time does not depend on an array that is not read).
     dead = []
-    if phase.startswith(("mem", "diag")) and not os.environ.get("JAX_KEEP_UNREAD"):
+    if phase.startswith(("mem", "diag", "time")) and not os.environ.get("JAX_KEEP_UNREAD"):
         dead = unread_names(f, {k: v for k, v in args.items() if not isinstance(v, np.ndarray)}, {k: v for k, v in args.items() if isinstance(v, np.ndarray)})
     dev = {k: (jax.ShapeDtypeStruct(v.shape, v.dtype) if k in dead else jax.device_put(v) if isinstance(v, np.ndarray) else v) for k, v in args.items()}
     jax.block_until_ready([v for v in dev.values() if isinstance(v, jax.Array)])
