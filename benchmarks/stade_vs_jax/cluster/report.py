@@ -87,8 +87,10 @@ def checks(runs, stade, jax):
         if not x.get("ok"): add("RUN", "FAIL" if "RESOURCE_EXHAUSTED" not in str(x.get("error")) else "NOTE", f"{tag}: {str(x.get('error'))[:120]}"); continue
         if x.get("grad_finite") is False: add("G3", "FAIL", f"{tag}: gradients not finite")                                                      # G3
         if ph == "time" and (x.get("primal") or {}).get("n") != 30: add("G5", "NOTE", f"{tag}: n = {(x.get('primal') or {}).get('n')}")
-        if ph != "time" and x.get("mem_inputs_mb") is not None and x.get("input_mb") is not None and x["mem_inputs_mb"] < x["input_mb"] - 1.0:
-            add("G6", "FAIL" if x["input_mb"] >= POOL_MIN_MB else "NOTE", f"{tag}: mem_inputs {x['mem_inputs_mb']:.1f} MB below input {x['input_mb']:.1f} MB")
+        # JAX memory phases leave the arrays that the function never reads off the device (time_fw.py, field unread_mb): they are not part of the expected inputs
+        exp_in = None if x.get("input_mb") is None else x["input_mb"] - (x.get("unread_mb") or 0.0)
+        if ph != "time" and x.get("mem_inputs_mb") is not None and exp_in is not None and x["mem_inputs_mb"] < exp_in - 1.0:
+            add("G6", "FAIL" if exp_in >= POOL_MIN_MB else "NOTE", f"{tag}: mem_inputs {x['mem_inputs_mb']:.1f} MB below input {exp_in:.1f} MB")
         if ph == "mem_adjoint":                                                                                                                  # G8
             p = jax.get((k, s, "mem_primal"))
             if p and p.get("ok") and x.get("mem_peak_adjoint_mb") is not None and p.get("mem_peak_primal_mb") is not None \
