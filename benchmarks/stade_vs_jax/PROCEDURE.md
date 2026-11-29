@@ -386,6 +386,25 @@ Each decision has a recommendation. The owner decides.
 
 Do not launch the full benchmark until the owner approves it.
 
+## 12. Float32 runs (added 2026-11-29)
+
+The kit runs a kernel in Float32 for both frameworks. The default is still Float64. No Float64 result changed.
+
+| Part | Setting |
+|---|---|
+| STADE script | `STADE_PRECISION=Float32` in `gpu/make_scripts.jl`. The configs S (config C in Float32) and T (config A in Float32) of `cluster/gen_stade_scripts.sh` set it. |
+| STADE runner | The header of the script defines `PRECISION`. The runner rounds the inputs and the seeds to that type once. The CPU reference stays Float64 and gets the same rounded numbers. |
+| STADE type check | The runner stops the run if a float array of the inputs, the gradients or the stacks does not have the type of the run. A Float32 plan that gets a Float64 array can compute in double precision with no error. |
+| STADE audit | The header holds `AUDIT_F64_WORDS` and `AUDIT_F64_LITERALS`: the number of Float64 words and of bare Float64 literals in the device code. The Float64 method of the warp helper does not count. |
+| JAX | `BENCH_DTYPE=float32` (read by `reference/jax_ref.py`, `reference/time_fw.py` and `reference/parity_jax.py`) switches x64 off and casts the inputs. The JAX configs are J (Float64) and J32 (Float32) of `cluster/build_job.py` (`--jax-configs`). |
+| JAX type check | `time_fw.py` stops the run if a float input or output does not have the dtype of the run. |
+| Extra check sizes | `VERIFY_SIZES="check_c16_n32"` in `gen_stade_scripts.sh` adds sizes that the time phase checks against the CPU. |
+
+Limits of the checks:
+- The error limits of a Float32 run are 1e-4 for the primal and 1e-3 for the gradient in `parity_jax.py`. The STADE runner prints its error and does not stop on it. The limits are not agreed with the owner.
+- `tools/cpu_standin.py` runs the CPU functions on the device arrays, so it tests the plumbing and not the Float32 device code. It skips the type check of the stacks, because the CPU function builds them in Float64.
+- `work/f32/shim32.jl` (not part of the kit) ran the generated Float32 code of unet2 in the CPU shim of the tests. The shim does not run the warp atomic options of the default plan.
+
 ## Appendix A. Files of this folder
 
 | Purpose | Path |

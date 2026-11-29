@@ -6,11 +6,16 @@ parity check compares. The benchmark variants (jit, scan, checkpoint, fused atte
 of these functions in the driver; they are written here in the form a JAX user would write them:
 whole-array operations, roll for periodic neighbors, each face flux computed once and shifted.
 """
+import os
 import jax
 import jax.numpy as jnp
 from jax import lax
 
-jax.config.update("jax_enable_x64", True)
+# BENCH_DTYPE=float32 runs the kernels in single precision with x64 off, the way a JAX user runs them. The default is float64 with x64 on.
+DTYPE = os.environ.get("BENCH_DTYPE", "float64")
+if DTYPE not in ("float32", "float64"):
+    raise SystemExit("BENCH_DTYPE must be float32 or float64, got " + DTYPE)
+jax.config.update("jax_enable_x64", DTYPE == "float64")
 
 
 def _nb(u, axis):  # (west/south neighbor, east/north neighbor) of every cell, periodic

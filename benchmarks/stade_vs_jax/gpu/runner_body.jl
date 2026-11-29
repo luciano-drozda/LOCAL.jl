@@ -16,6 +16,18 @@ const ISMEM = PHASE in ("mem_primal", "mem_adjoint")
 const ISPROF = startswith(PHASE, "prof")
 const HAVE_CUDA = isdefined(@__MODULE__, :CUDA)   # the CPU stand-in (tools/cpu_standin.py) defines a CUDA module too
 const SUFFIX = "cuda"
+# The element type of the device arrays. The generated header defines PRECISION (STADE_PRECISION of make_scripts.jl). The CPU reference stays Float64.
+const PREC = @isdefined(PRECISION) ? PRECISION : Float64
+_dv(v) = v isa AbstractArray && eltype(v) <: AbstractFloat ? PREC.(v) : v   # a float array in the element type of the run
+# A Float32 plan that receives a Float64 array may compute in double precision without any error, so the run stops instead.
+# The CPU stand-in (tools/cpu_standin.py) builds the stacks with the Float64 CPU function, so a stack is not checked there.
+function _check_eltypes(where_, items)
+    for (n, v) in items
+        @isdefined(standin_alias!) && occursin("_stack", string(n)) && continue
+        (v isa AbstractArray && eltype(v) <: AbstractFloat && eltype(v) !== PREC) && error("$where_: array $n has element type $(eltype(v)), the run precision is $PREC")
+    end
+    return nothing
+end
 _arr(x) = CuArray(x)
 const ON_DEVICE = HAVE_CUDA
 _sync() = (ON_DEVICE && CUDA.synchronize(); nothing)
@@ -106,18 +118,25 @@ function run_size(label, verify)
     _settle(); mem0 = ISMEM ? _used_dev() : nothing   # only the memory phases read memory
     ISMEM && (res["mem_context_mb"] = mem0)
     args = bench_inputs(NAME, label)
+    # A Float32 run rounds the inputs and the seeds once, so that the CPU reference (Float64) and the device compute from the same numbers.
+    PREC === Float64 || (args = Pair{Symbol,Any}[n => (v isa AbstractArray && eltype(v) <: AbstractFloat ? Float64.(PREC.(v)) : v) for (n, v) in args])
     host = Dict{Symbol,Any}(args)
     rng = MersenneTwister(7)
-    seed = Dict{Symbol,Vector{Float64}}(n => randn(rng, length(host[n])) for n in DEPS)
-    orig = Dict{Symbol,Any}(n => copy(v) for (n, v) in args if v isa AbstractArray)
-    dev = Dict{Symbol,Any}(n => (v isa AbstractArray ? _arr(v) : v) for (n, v) in args)
-    res["input_mb"] = _nbytes(args) / 1e6
+    seed = Dict{Symbol,Vector{Float64}}(n => Float64.(PREC.(randn(rng, length(host[n])))) for n in DEPS)
+    orig = Dict{Symbol,Any}(n => copy(v) for (n, v) in args if v isa AbstractArray)       # host, Float64: the reference
+    origd = Dict{Symbol,Any}(n => _dv(v) for (n, v) in orig)                               # the same values in the element type of the device
+    seedd = Dict{Symbol,Any}(n => PREC.(v) for (n, v) in seed)
+    dev = Dict{Symbol,Any}(n => (v isa AbstractArray ? _arr(_dv(v)) : v) for (n, v) in args)
+    _check_eltypes("inputs", dev)
+    res["precision"] = string(PREC)
+    @isdefined(AUDIT_F64_WORDS) && (res["audit_f64_words"] = AUDIT_F64_WORDS; res["audit_f64_literals"] = AUDIT_F64_LITERALS)
+    res["input_mb"] = _nbytes(dev) / 1e6
     if ISMEM; _settle(); res["mem_inputs_mb"] = _rd(_used_dev(), mem0); res["live_inputs_mb"] = _live_mb(); end
     fp = getfield(@__MODULE__, Symbol(NAME * "_" * SUFFIX))
     fb = getfield(@__MODULE__, Symbol(NAME * "_b_" * SUFFIX))
     fi = getfield(@__MODULE__, Symbol("initstacks_" * NAME * "_b_" * SUFFIX))
     pargs = [dev[nm] for nm in _ckname(fp)]
-    reset_p!() = (for n in DEPS; copyto!(dev[n], orig[n]); end; nothing)
+    reset_p!() = (for n in DEPS; copyto!(dev[n], origd[n]); end; nothing)
 
     # profile phases: 3 calls inside the profiler range. The reset before each call (outside the call) is inside the range too, so the kernels
     # of the reset (fill!) appear in the trace. The report sets them apart by name.
@@ -138,7 +157,7 @@ function run_size(label, verify)
     if PHASE == "mem_primal"
         # only the inputs are on the device: no gradient buffers, no stacks
         reset_p!(); res["first_primal_call_s"] = @elapsed (fp(pargs...); _sync())
-        res["elements_changed"] = sum(count(Array(dev[n]) .!= orig[n]) for n in DEPS)
+        res["elements_changed"] = sum(count(Array(dev[n]) .!= origd[n]) for n in DEPS)
         _settle()
         for _ in 1:3; reset_p!(); fp(pargs...); end
         _sync(); res["mem_peak_primal_mb"] = _rd(_used_dev(), mem0)
@@ -148,10 +167,11 @@ function run_size(label, verify)
     end
 
     vals, g, st = _adj_setup(fb, fi, dev, _zdev)
+    _check_eltypes("adjoint arguments", zip(_ckname(fb), vals))
     reset_a!() = begin
-        for n in DEPS; copyto!(dev[n], orig[n]); end
+        for n in DEPS; copyto!(dev[n], origd[n]); end
         for (n, buf) in g
-            n in DEPS ? copyto!(buf, seed[n]) : fill!(buf, 0)
+            n in DEPS ? copyto!(buf, seedd[n]) : fill!(buf, 0)
         end
         nothing
     end
@@ -176,7 +196,7 @@ function run_size(label, verify)
 
     # phase time. The first call also gives the compile time (first size only).
     reset_p!(); res["first_primal_call_s"] = @elapsed (fp(pargs...); _sync())
-    res["elements_changed"] = sum(count(Array(dev[n]) .!= orig[n]) for n in DEPS)
+    res["elements_changed"] = sum(count(Array(dev[n]) .!= origd[n]) for n in DEPS)
     if verify
         cp = Dict{Symbol,Any}(n => copy(v) for (n, v) in orig)
         for (n, v) in host; v isa AbstractArray || (cp[n] = v); end
@@ -224,7 +244,7 @@ function run_size(label, verify)
 end
 
 function _versions()
-    d = Dict{String,Any}("julia" => string(VERSION), "stade_commit" => get(ENV, "STADE_COMMIT", ""), "kit_hash" => get(ENV, "KIT_HASH", ""))
+    d = Dict{String,Any}("julia" => string(VERSION), "precision" => string(PREC), "stade_commit" => get(ENV, "STADE_COMMIT", ""), "kit_hash" => get(ENV, "KIT_HASH", ""))
     if ON_DEVICE
         try d["cuda_jl"] = string(pkgversion(CUDA)) catch; end
         try d["driver"] = string(CUDA.driver_version()) catch; end

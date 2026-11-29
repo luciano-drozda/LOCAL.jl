@@ -13,6 +13,8 @@ import argparse, gc, json, os, platform, subprocess, sys, time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(__file__))
+# BENCH_DTYPE=float32 (read by jax_ref.py too) runs the case in single precision. The input files stay Float64 and are cast when they are loaded.
+DT = np.float32 if os.environ.get("BENCH_DTYPE", "float64") == "float32" else np.float64
 
 
 def load_case(d):
@@ -23,7 +25,8 @@ def load_case(d):
         if e["kind"] == "scalar":
             args[n] = e["value"]
         else:
-            args[n] = np.fromfile(os.path.join(d, n + ".in.bin"), dtype=np.float64 if e["kind"] == "float" else np.int64)
+            a = np.fromfile(os.path.join(d, n + ".in.bin"), dtype=np.float64 if e["kind"] == "float" else np.int64)
+            args[n] = a.astype(DT) if e["kind"] == "float" else a
     return meta, args
 
 
@@ -78,7 +81,7 @@ def run_jax(meta, args, roles, warmup, reps, phase):
     import jax, jax.numpy as jnp
     from jax_ref import FUNCS
     f = FUNCS[meta["kernel"]]
-    keys = [k for k in roles["indeps"] if k in args and isinstance(args[k], np.ndarray) and args[k].dtype == np.float64]
+    keys = [k for k in roles["indeps"] if k in args and isinstance(args[k], np.ndarray) and args[k].dtype == DT]
     jax.block_until_ready(jnp.zeros(1) + 1)       # context and runtime start-up
     mem0 = smi_mb()
     dev = {k: (jax.device_put(v) if isinstance(v, np.ndarray) else v) for k, v in args.items()}
@@ -87,6 +90,10 @@ def run_jax(meta, args, roles, warmup, reps, phase):
     arrs = {k: v for k, v in dev.items() if isinstance(v, jax.Array)}
     # output shapes without running the function (an eager probe would grow the allocator's high-water mark)
     shp = jax.eval_shape(lambda A: f({**scal, **A}), arrs)
+    # a run in the wrong precision stops: every float array (inputs and outputs) must have the dtype of the run
+    wrong = [k for k, v in list(arrs.items()) + list(shp.items()) if np.issubdtype(v.dtype, np.floating) and v.dtype != DT]
+    if wrong:
+        raise RuntimeError("dtype of %s is not %s" % (wrong, np.dtype(DT).name))
     outk = [k for k in roles["deps"] if k in shp]
     xs = tuple(dev[k] for k in keys)
 
@@ -95,7 +102,8 @@ def run_jax(meta, args, roles, warmup, reps, phase):
         r = f(a)
         return tuple(r[k] for k in outk)
 
-    res = {"phase": phase, "outputs": outk, "differentiated": keys, "versions": versions(jax),
+    res = {"phase": phase, "dtype": np.dtype(DT).name, "x64": bool(jax.config.jax_enable_x64),
+           "matmul_precision": str(jax.config.jax_default_matmul_precision), "outputs": outk, "differentiated": keys, "versions": versions(jax),
            "input_mb": sum(v.nbytes for v in args.values() if isinstance(v, np.ndarray)) / 1e6}
     memph = phase in ("mem_primal", "mem_adjoint")
     if memph:
@@ -107,7 +115,7 @@ def run_jax(meta, args, roles, warmup, reps, phase):
     if phase in ("time", "mem_adjoint", "prof_adjoint"):
         rng = np.random.default_rng(7)
         oshapes = [shp[k].shape for k in outk]
-        cot = tuple(jax.device_put(rng.standard_normal(int(np.prod(sh)))).reshape(sh) for sh in oshapes)
+        cot = tuple(jax.device_put(rng.standard_normal(int(np.prod(sh))).astype(DT)).reshape(sh) for sh in oshapes)
         jax.block_until_ready(cot)
     if phase == "mem_adjoint":
         res["mem_setup_mb"] = _sub(smi_mb(), mem0)
@@ -118,9 +126,12 @@ def run_jax(meta, args, roles, warmup, reps, phase):
             "prof_adjoint": (("adjoint", adjoint, (xs, cot)),)}[phase]
     for name, fn, a in todo:
         t0 = time.perf_counter(); r = fn(*a); jax.block_until_ready(r); first = time.perf_counter() - t0
+        if name == "primal":
+            # norms of the outputs: the check of a float32 run against a float64 run on the same inputs
+            res["out_norm"] = {k: float(np.linalg.norm(np.asarray(x, dtype=np.float64))) for k, x in zip(outk, r)}
         if name == "adjoint":
             g = [np.asarray(x) for x in r]
-            res["grad_norm"] = {k: float(np.linalg.norm(x)) for k, x in zip(keys, g)}
+            res["grad_norm"] = {k: float(np.linalg.norm(x.astype(np.float64))) for k, x in zip(keys, g)}
             res["grad_finite"] = bool(all(np.isfinite(x).all() for x in g))
             del g
         r = None   # the first result must not stay on the device during the memory calls

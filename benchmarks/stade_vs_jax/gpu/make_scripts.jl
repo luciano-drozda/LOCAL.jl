@@ -7,9 +7,14 @@
 #   STADE_FRESHKW=1  generate the adjoint with fresh_gradient = true
 #   STADE_WARPRUNS=0 generate with warp_runs = false (STADE v0.6.39 and later)
 #   STADE_RUNNER     path of the runner body, default gpu/runner_body.jl of this folder
+#   STADE_PRECISION  Float64 (default) or Float32: the element type of the generated device code and of the device arrays of the runner.
+#                    The CPU primal and adjoint of the script stay Float64 (they are the reference of the verify sizes).
 haskey(ENV, "STADE_SRC") || error("set STADE_SRC to the path of STADE.jl/src/STADE.jl")
 const PKG = normpath(joinpath(@__DIR__, ".."))
 include(joinpath(PKG, "tools", "check_kernel.jl"))   # STADE, ck_roles, inputs
+
+const PREC_NAME = get(ENV, "STADE_PRECISION", "Float64")
+PREC_NAME in ("Float64", "Float32") || error("STADE_PRECISION must be Float64 or Float32, got $PREC_NAME")
 
 function gen_files(k, fuse, gendir)
     f = bench_kernel_path(k)
@@ -19,6 +24,7 @@ function gen_files(k, fuse, gendir)
     kg = haskey(ENV, "STADE_FRESHKW") ? (fresh_gradient = ENV["STADE_FRESHKW"] == "1",) : NamedTuple()
     # only STADE v0.6.39 and later has the keyword
     haskey(ENV, "STADE_WARPRUNS") && (kg = merge(kg, (warp_runs = ENV["STADE_WARPRUNS"] == "1",)))
+    PREC_NAME == "Float32" && (kg = merge(kg, (precision = Float32,)))
     STADE.stade_cuda_file(b, c; kg...)
     return b, c
 end
@@ -34,11 +40,24 @@ function strip_pkg(txt)
     return join(keep, "\n")
 end
 
+# The device code of a Float32 script must hold no Float64 word and no bare Float64 literal (a literal such as 0.5 or 1e-5 has no suffix f0).
+# A hit is not always an error (an Int64 stack has the word Int64 only), so the counts go in the header and in the output, and the audit of the owner reads them.
+function precision_audit(txt)
+    code = join((replace(l, r"#.*$" => "") for l in split(txt, "\n")), "\n")
+    # the warp helper has one method for Float64 and one for Float32: the Float64 method is never called in a Float32 run
+    code = replace(code, r"@inline function __stade_wa_runs!\(arr, idx::Integer, val::Float64\).*?(?=@inline function __stade_wa_runs!\(arr, idx::Integer, val::Float32\))"s => "")
+    nw = length(collect(eachmatch(r"Float64", code)))
+    nl = length(collect(eachmatch(r"(?<![\w.])\d+\.\d+(?:[eE][+-]?\d+)?(?![\w.])|(?<![\w.])\d+[eE][+-]?\d+(?![\w.])", code)))
+    return nw, nl
+end
+
 function build(k, backend, fuse, sizes, outdir, gendir)
     backend == "cuda" || error("only the cuda backend is supported, got $backend")
     b, c = gen_files(k, fuse, gendir)
     deps, indeps = ck_roles(bench_kernel_path(k))
     gpu = strip_pkg(read(c, String))
+    nw, nl = PREC_NAME == "Float32" ? precision_audit(gpu) : (-1, -1)
+    PREC_NAME == "Float32" && println(stderr, "precision audit $(k): Float64 words $nw, bare float literals $nl")
     cpu = read(b, String)
     inputs = read(joinpath(PKG, "tools", "inputs.jl"), String)
     runner = read(get(ENV, "STADE_RUNNER", joinpath(PKG, "gpu", "runner_body.jl")), String)
@@ -49,6 +68,9 @@ function build(k, backend, fuse, sizes, outdir, gendir)
     const BACKEND = :$(backend)
     const FUSE = $(fuse)
     const PROFILE = $(get(ENV, "STADE_PROFILE", "false"))
+    const PRECISION = $PREC_NAME
+    const AUDIT_F64_WORDS = $nw
+    const AUDIT_F64_LITERALS = $nl
     const DEPS = Symbol[$(join((":" * string(d) for d in sort(collect(deps))), ", "))]
     const SIZES = $sizes_lit
     """

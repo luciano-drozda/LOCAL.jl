@@ -6,6 +6,8 @@
 # Batched cuBLAS configs: B = STADE_CUBLAS_BATCHED=1, N = B with keep-forward, Q = config M with STADE_CUBLAS_BATCHED=1.
 # Convolution gather configs (STADE v0.6.65): V = config C with STADE_CONV_GATHER=1, W = config A with STADE_CONV_GATHER=1.
 # Keep-forward configs: K = STADE_KEEP_FORWARD=1 (the adjoint reuses the forward cuBLAS product), M = config A plus STADE_KEEP_FORWARD=1.
+# Float32 configs (unet2 Float32 comparison): S = config C with STADE_PRECISION=Float32, T = config A with STADE_PRECISION=Float32.
+# VERIFY_SIZES="a b" (environment): extra sizes, after tiny!, that the time phase checks against the CPU (for example check_c16_n32).
 # CONFIGS="C A P G" (environment): the configs to generate. The default is "C A".
 # Usage: STADE_SRC=/path/to/src/STADE.jl bash gen_stade_scripts.sh OUTDIR [KERNELS]
 # The scripts name the sizes: the verify size tiny! and every benchmark size of gpu/specs.py. Julia only, no GPU.
@@ -21,13 +23,14 @@ from specs import SZ
 import os
 ks = sys.argv[2].split() or list(SZ)
 n = int(os.environ.get("MAX_SIZES", "0")) or None
-print(" ".join(f"{k}:cuda:1:" + "+".join(["tiny!"] + SZ[k][:n]) for k in ks))
+ex = [x + "!" for x in os.environ.get("VERIFY_SIZES", "").split()]
+print(" ".join(f"{k}:cuda:1:" + "+".join(["tiny!"] + ex + SZ[k][:n]) for k in ks))
 PY
 )
 CONFIGS="${CONFIGS:-C A}"
-declare -A CENV=([C]="" [A]="STADE_PO=0 STADE_FRESHKW=1" [P]="STADE_PO=0" [G]="STADE_FRESHKW=1" [F]="STADE_WARPRUNS=0" [L]="STADE_TILE_LAYOUT=0" [R]="STADE_TILE_PREFETCH=0" [H]="STADE_TILE_TK=8" [D]="STADE_TILE_TK=32" [K]="STADE_KEEP_FORWARD=1" [M]="STADE_PO=0 STADE_FRESHKW=1 STADE_KEEP_FORWARD=1" [B]="STADE_CUBLAS_BATCHED=1" [N]="STADE_CUBLAS_BATCHED=1 STADE_KEEP_FORWARD=1" [Q]="STADE_PO=0 STADE_FRESHKW=1 STADE_CUBLAS_BATCHED=1 STADE_KEEP_FORWARD=1" [V]="STADE_CONV_GATHER=1" [W]="STADE_PO=0 STADE_FRESHKW=1 STADE_CONV_GATHER=1")
+declare -A CENV=([C]="" [A]="STADE_PO=0 STADE_FRESHKW=1" [P]="STADE_PO=0" [G]="STADE_FRESHKW=1" [F]="STADE_WARPRUNS=0" [L]="STADE_TILE_LAYOUT=0" [R]="STADE_TILE_PREFETCH=0" [H]="STADE_TILE_TK=8" [D]="STADE_TILE_TK=32" [K]="STADE_KEEP_FORWARD=1" [M]="STADE_PO=0 STADE_FRESHKW=1 STADE_KEEP_FORWARD=1" [B]="STADE_CUBLAS_BATCHED=1" [N]="STADE_CUBLAS_BATCHED=1 STADE_KEEP_FORWARD=1" [Q]="STADE_PO=0 STADE_FRESHKW=1 STADE_CUBLAS_BATCHED=1 STADE_KEEP_FORWARD=1" [V]="STADE_CONV_GATHER=1" [W]="STADE_PO=0 STADE_FRESHKW=1 STADE_CONV_GATHER=1" [S]="STADE_PRECISION=Float32" [T]="STADE_PO=0 STADE_FRESHKW=1 STADE_PRECISION=Float32")
 for v in $CONFIGS; do [ -n "${CENV[$v]+x}" ] || { echo "unknown config $v" >&2; exit 2; }; done
-rm -rf "$OUT/all"; for v in A C P G F L R H D K M B N Q V W; do rm -rf "$OUT/$v"; done; mkdir -p "$OUT/all"
+rm -rf "$OUT/all"; for v in A C P G F L R H D K M B N Q V W S T; do rm -rf "$OUT/$v"; done; mkdir -p "$OUT/all"
 # the configs run side by side, the generator is single-threaded
 for v in $CONFIGS; do
   (env ${CENV[$v]} julia --startup-file=no "$HERE/../gpu/make_scripts.jl" "$OUT/$v" "$SPEC" > "$OUT/gen$v.log" 2>&1) &

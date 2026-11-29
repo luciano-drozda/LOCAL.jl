@@ -6,6 +6,7 @@
 #   STADE_RUN_TMO, JAX_RUN_TMO   time limit of one run, in seconds
 #   STADE_COMMIT, KIT_HASH       recorded in the results
 # plan.tsv, tab separated: fw config kernel size phases. For STADE the size is "-" (a profile phase gives the size label, for example bench_1e6). phases is a comma list.
+# The JAX config J runs in float64. The JAX config J32 runs in float32 (BENCH_DTYPE=float32, x64 off).
 # The phases prof_primal and prof_adjoint run under nsys, the phase ncu_adjoint runs the adjoint under ncu (cluster/prof_cmd.sh).
 # Each run is one process. Each run writes OUT/NNNN/{info.txt,out.json,err.txt,gpu_before.json,gpu.json}.
 set -u
@@ -63,20 +64,21 @@ if grep -q '^jax' "$BUNDLE/plan.tsv"; then
   cd "$BUNDLE"
   while IFS=$'\t' read -r fw cfg k sz phases; do
     [ "$fw" = jax ] || continue
-    D=$BUNDLE/case_${k}_${sz}
+    DT=float64; [ "$cfg" = J32 ] && DT=float32
+    D=$BUNDLE/case_${k}_${sz}_${cfg}
     if [ "$(date +%s)" -lt "$DEADLINE" ] && ! "$JULIA_BIN" --startup-file=no tools/dump_inputs.jl "$k" "$sz" "$D" > "$D.dump.log" 2>&1 < /dev/null; then
       for ph in ${phases//,/ }; do
         d=$OUT/$(printf %04d $(( $(ls "$OUT" | wc -l) + 1 ))); mkdir -p "$d"
-        printf 'fw=jax\nconfig=J\nkernel=%s\nsize=%s\nphase=%s\nstatus=dump_failed\n' "$k" "$sz" "$ph" > "$d/info.txt"
+        printf 'fw=jax\nconfig=%s\nkernel=%s\nsize=%s\nphase=%s\nstatus=dump_failed\n' "$cfg" "$k" "$sz" "$ph" > "$d/info.txt"
       done
       rm -rf "$D"; continue
     fi
     for ph in ${phases//,/ }; do
       case $ph in
-        prof_*) run_one jax J "$k" "$sz" "$ph" "${JAX_RUN_TMO:-500}" $PROF nsys \
-                  env -u LD_LIBRARY_PATH python reference/time_fw.py --case "$D" --roles "roles/$k.small" --phase "$ph";;
-        *)      run_one jax J "$k" "$sz" "$ph" "${JAX_RUN_TMO:-500}" \
-                  env -u LD_LIBRARY_PATH python reference/time_fw.py --case "$D" --roles "roles/$k.small" --phase "$ph";;
+        prof_*) run_one jax "$cfg" "$k" "$sz" "$ph" "${JAX_RUN_TMO:-500}" $PROF nsys \
+                  env -u LD_LIBRARY_PATH BENCH_DTYPE=$DT python reference/time_fw.py --case "$D" --roles "roles/$k.small" --phase "$ph";;
+        *)      run_one jax "$cfg" "$k" "$sz" "$ph" "${JAX_RUN_TMO:-500}" \
+                  env -u LD_LIBRARY_PATH BENCH_DTYPE=$DT python reference/time_fw.py --case "$D" --roles "roles/$k.small" --phase "$ph";;
       esac
     done
     rm -rf "$D"

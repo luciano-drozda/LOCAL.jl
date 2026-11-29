@@ -6,6 +6,9 @@ import numpy as np
 import jax, jax.numpy as jnp
 sys.path.insert(0, os.path.dirname(__file__))
 from jax_ref import FUNCS
+# BENCH_DTYPE=float32 casts the inputs and the cotangent to float32 (jax_ref.py switches x64 off) and uses the limits 1e-4 for the primal and 1e-3 for the gradient.
+F32 = os.environ.get("BENCH_DTYPE", "float64") == "float32"
+LIM_P, LIM_G = (1e-4, 1e-3) if F32 else (1e-10, 1e-9)
 
 from parity_common import load, rel
 
@@ -14,6 +17,9 @@ def main(dirs):
     bad = 0
     for d in dirs:
         meta, args, out, seed, grad = load(d)
+        if F32:
+            args = {k: (v.astype(np.float32) if isinstance(v, np.ndarray) and v.dtype == np.float64 else v) for k, v in args.items()}
+            seed = {k: v.astype(np.float32) for k, v in seed.items()}
         f = FUNCS[meta["kernel"]]
         ref = f({k: (jnp.asarray(v) if isinstance(v, np.ndarray) else v) for k, v in args.items()})
         # primal: every array the kernel writes that the JAX function also returns
@@ -31,7 +37,7 @@ def main(dirs):
         gr = vjp(cot)
         gerr = {k: rel(np.asarray(v), grad[k]) for k, v in zip(keys, gr)}
         e_grad = max(gerr.values())
-        ok = e_primal < 1e-10 and e_grad < 1e-9
+        ok = e_primal < LIM_P and e_grad < LIM_G
         bad += (not ok)
         print(f"{'PASS' if ok else 'FAIL'} {meta['kernel']:18s} {meta['size']:8s} primal {e_primal:.2e}  gradient {e_grad:.2e}"
               + (f"   (not in JAX output: {missing})" if missing else "")

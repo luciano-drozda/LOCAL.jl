@@ -5,14 +5,15 @@ Usage: STADE_SRC=/path/to/src/STADE.jl python3 build_job.py OUTDIR --stade-dir D
   --phases LIST     comma list of time, mem_primal, mem_adjoint (default: all three)
   --kernels K ...   only these kernels (default: all of gpu/specs.py)
   --max-sizes N     only the first N benchmark sizes of each kernel (a smoke job or a local test). Use the same N in gen_stade_scripts.sh (MAX_SIZES).
-  --configs LIST    comma list of STADE configs (default C,A). P and G are the ablation configs of gen_stade_scripts.sh.
+  --configs LIST    comma list of STADE configs (default C,A). P and G are the ablation configs of gen_stade_scripts.sh. S and T are C and A in Float32.
+  --jax-configs LIST  comma list of JAX configs (default J). J is float64 and J32 is float32 (BENCH_DTYPE).
   --plan-file FILE  use the lines of this file as the plan (fw, config, kernel, size, phases; tab separated) instead of the plan made from the options above.
                     Used for the profile job (phases prof_primal, prof_adjoint, ncu_adjoint).
   --no-stade, --no-jax   leave one framework out
   --limit-min N     the time limit of the V100 job (default 120). No new run starts 15 min before it.
   --stade-tmo S, --jax-tmo S   the time limit of one run (default 1800 and 500)
 Order of the runs: every STADE kernel (config C, then config A; the phases in the order given), then every JAX case (the phases in the order given).
-Config C runs every phase. Every other config skips mem_primal, because it has the same primal code as config C. JAX runs every phase.
+Config C and config S (Float32) run every phase. Every other config skips mem_primal, because it has the same primal code as config C or S. JAX runs every phase.
 Result: OUTDIR/job.json (the payload), OUTDIR/plan.tsv and OUTDIR/versions.json. Submit job.json with go.sh."""
 import argparse, base64, datetime, hashlib, json, os, shutil, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); PKG = os.path.normpath(os.path.join(HERE, ".."))
@@ -23,7 +24,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("out"); ap.add_argument("--stade-dir"); ap.add_argument("--roles", required=True)
 ap.add_argument("--phases", default="time,mem_primal,mem_adjoint"); ap.add_argument("--kernels", nargs="*")
 ap.add_argument("--max-sizes", type=int, default=0); ap.add_argument("--no-stade", action="store_true"); ap.add_argument("--no-jax", action="store_true")
-ap.add_argument("--configs", default="C,A"); ap.add_argument("--plan-file"); ap.add_argument("--limit-min", type=int, default=120); ap.add_argument("--stade-tmo", type=int, default=1800); ap.add_argument("--jax-tmo", type=int, default=500)
+ap.add_argument("--configs", default="C,A"); ap.add_argument("--jax-configs", default="J"); ap.add_argument("--plan-file"); ap.add_argument("--limit-min", type=int, default=120); ap.add_argument("--stade-tmo", type=int, default=1800); ap.add_argument("--jax-tmo", type=int, default=500)
 o = ap.parse_args()
 phases = o.phases.split(",")
 bad = [p for p in phases if p not in ("time", "mem_primal", "mem_adjoint", "prof_primal", "prof_adjoint", "ncu_adjoint")]
@@ -67,11 +68,13 @@ elif not o.no_stade:
             src = f"{o.stade_dir}/all/{k}_{cfg}.jl"
             if not os.path.isfile(src): sys.exit(f"missing {src}")
             shutil.copy(src, f"{B}/stade/{k}_{cfg}.jl")
-            ph = [p for p in phases if not (cfg != "C" and p == "mem_primal")]
+            ph = [p for p in phases if not (cfg not in ("C", "S") and p == "mem_primal")]
             if ph: plan.append(("stade", cfg, k, "-", ",".join(ph)))
 if not o.no_jax and not fplan:
     for k in kernels:
-        for s in SZ[k][:o.max_sizes or None]: plan.append(("jax", "J", k, s, ",".join(phases)))
+        for jc in o.jax_configs.split(","):
+            if jc not in ("J", "J32"): sys.exit(f"unknown JAX config {jc}")
+            for s in SZ[k][:o.max_sizes or None]: plan.append(("jax", jc, k, s, ",".join(phases)))
 plan_txt = "".join("\t".join(r) + "\n" for r in plan)
 open(f"{B}/plan.tsv", "w").write(plan_txt); open(f"{out}/plan.tsv", "w").write(plan_txt)
 

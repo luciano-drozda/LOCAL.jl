@@ -38,6 +38,7 @@ function bench_sizes(name)
     elseif name == "unet2"
         t["small"] = (q = 3, c0 = 3, c = 3, co = 1)
         t["tiny"] = (q = 2, c0 = 2, c = 2, co = 2)
+        t["check_c16_n32"] = (q = 8, c0 = 3, c = 16, co = 3)   # a size for the check against the CPU (Float32 job): 32 pixels, 16 channels
         t["bench_c32_n256"] = (q = 64, c0 = 3, c = 32, co = 3)
         t["bench_c64_n256"] = (q = 64, c0 = 3, c = 64, co = 3)
         t["bench_c128_n256"] = (q = 64, c0 = 3, c = 128, co = 3)
