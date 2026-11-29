@@ -2,6 +2,8 @@
 
 Question (from `../memory_2026-11-29/MEMV3.md`): the STADE role files list the output buffers as independents. Does the STADE adjoint work on a buffer that the kernel never reads, and what does it cost in time and memory?
 
+Update: STADE12.md measures both for all 14 kernels.
+
 Answer: yes, in two ways. Both are measured on heat3d_step and burgers2d_step. Both are rules of the STADE code generator. Neither is a defect of the benchmark kit. A change of either rule is a decision for the owner.
 
 Data: job ZFILL1 (Slurm 2103444, krakengpu1, V100-PCIE-16GB, 11 min, 13 runs, all with exit 0). STADE commit 1f2cb99 (clean tree), kit hash in `ZFILL1_versions.json`. Files: `ZFILL1_result.json`, `ZFILL1_plan.tsv`, `ZFILL1_profile.md`.
