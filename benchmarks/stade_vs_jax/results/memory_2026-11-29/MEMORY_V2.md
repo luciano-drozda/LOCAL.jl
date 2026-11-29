@@ -9,7 +9,7 @@ The JAX memory readings of earlier reports were too high. Two causes, both measu
 1. **Unread buffers.** The JAX memory runs held the output buffers of the STADE kernel on the device. The JAX function never reads them. For 12 of the 14 kernels the unread bytes equal the bytes of the JAX outputs.
 2. **Compile scratch.** The JAX `peak_bytes_in_use` counts from the start of the process. It includes the scratch memory of the convolution autotuning. For unet2 in Float32 this is about 1.8 GB.
 
-I measured all 42 cases again with a corrected JAX script. The STADE readings did not change (they come from the old job FULLM2 and from F32FULL1).
+I measured all 42 cases again with a corrected JAX script. The STADE readings come from the old job FULLM2 and from F32FULL1. **Update of 2026-11-29 (job MEMV3, `MEMV3.md`):** I measured the STADE memory again on the current code (v0.7.6). All 126 Float64 readings and all 12 Float32 readings are equal to the old ones. The numbers of this report stand.
 
 Results over the 42 cases (geometric mean of STADE divided by JAX):
 

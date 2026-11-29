@@ -53,7 +53,7 @@ def index(runs):
         if not res: continue
         if r["fw"] == "stade":
             stade[(r["config"], r["kernel"], r["phase"])] = {x["size"]: x for x in res.get("results", [])}
-        else:
+        elif r["config"] in ("J", ""):   # only the Float64 config: the key has no config, a Float32 run (J32) or an autotune-off run (Ja0) would replace it
             jax[(r["kernel"], r["size"], r["phase"])] = res
     return stade, jax
 
