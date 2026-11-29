@@ -189,6 +189,8 @@ function cg_unit_checks()
         n16 = STADE.cgen_contraction_emit(d; cmin = 64, bn = 16); n16g = STADE.cgen_contraction_emit(d; cmin = 64, bn = 16, gather = true)
         check(n16g.shmem - n16.shmem == 8 * 9 * 16 * nseg, "$label: a tile of 16 columns grows by tables of 16 columns")
         check(!occursin("unsafe_trunc", string(e0.kdef)) && occursin("unsafe_trunc", string(e1.kdef)), "$label: the table is read only with the gather")
+        # the shared array of the kernel holds exactly the bytes that the launch gives it (the shim does not check an access past the array)
+        check(occursin("CuDynamicSharedArray(Float64, $(e1.shmem ÷ 8))", string(e1.kdef)) && occursin("CuDynamicSharedArray(Float64, $(e0.shmem ÷ 8))", string(e0.kdef)), "$label: the shared array has the size of the launch ($(e1.shmem ÷ 8) doubles)")
     end
     # ---- other shapes: the tables of a window of 5 x 5, and the limit of shared memory with a window of 7 x 7 over two segments
     d5 = cg_desc(CG_K5); d7 = cg_desc(CG_S7); dt = cg_desc(CG_ST)
