@@ -54,22 +54,27 @@ for (c, L), r in sorted(rows.items()):
     unf = med(r, "im2col_unfold2")
     tots = [med(r, k) for k in ("im2col_total", "im2col_total_batched") if med(r, k)]
     tt = min(tots) if tots else None
-    t = tot.setdefault(c, dict(step1=0.0, jax=0.0, best=0.0, im=0.0, imbest=0.0, n=0))
+    t = tot.setdefault(c, dict(step1=0.0, jax=0.0, best=0.0, im=0.0, imbest=0.0, n=0, chainf=0.0, chainbest=0.0))
     if s:
         t["step1"] += s[1]; t["jax"] += s[2]
+        cf = med(r, chain_name(s[0]))
+        t["chainf"] += cf if cf else forced[bk]
     t["best"] += forced[bk]
     if tt is not None:
         t["im"] += tt; t["imbest"] += min(tt, forced[bk]); t["n"] += 1
+        cf = med(r, chain_name(s[0])) if s else None
+        t["chainbest"] += min(tt, cf if cf else forced[bk])
     out.append(f"| c{c} | {L} | {r['gflop']:.3f} | " + (f"{s[0]} {s[1]:.1f}" if s else "-") + f" | " + (f"{s[2]:.1f}" if s else "-")
                + f" | {forced[bk]:.1f} | {bk.replace('twin_', '')} | " + (f"{gem:.1f}" if gem else "-") + " | " + (f"{unf:.1f}" if unf else "-")
                + " | " + (f"{tt:.1f}" if tt else "-") + " | " + (f"{tt / forced[bk]:.2f}" if tt else "-") + " | " + (f"{tt / s[2]:.2f}" if (tt and s) else "-") + " |")
 
-out.append("\n## Sum over the 10 layers (us; the other kernels of Step 1 are added: pools and the 1 x 1 layer for STADE, 16 kernels for JAX)\n")
-out.append("| size | STADE chain (Step 1) | JAX (Step 1) | best forced twin of each layer | im2col + cuBLAS for every layer | best of the two for each layer | im2col / chain | best-of / chain | best-of / JAX |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+out.append("\n## Sum over the 10 layers (us). Forced values are in the micro-benchmark, so compare them with each other. The other kernels of Step 1 are added: pools and the 1 x 1 layer for STADE, 16 kernels for JAX.\n")
+out.append("| size | Step 1 chain | Step 1 JAX | chain twins forced | best forced twin of each layer | im2col for every layer | chain twin or im2col, the faster for each layer | best-of / chain forced | im2col / chain forced |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|")
 for c, t in sorted(tot.items()):
     o = other.get(c, (0.0, 0.0))
     ch = t["step1"] + o[0]; jx = t["jax"] + o[1]
-    out.append(f"| c{c} | {ch:.0f} | {jx:.0f} | {t['best'] + o[0]:.0f} | {t['im'] + o[0]:.0f} | {t['imbest'] + o[0]:.0f} | {(t['im'] + o[0]) / ch:.2f} | {(t['imbest'] + o[0]) / ch:.2f} | {(t['imbest'] + o[0]) / jx:.2f} |")
+    cf = t["chainf"] + o[0]
+    out.append(f"| c{c} | {ch:.0f} | {jx:.0f} | {cf:.0f} | {t['best'] + o[0]:.0f} | {t['im'] + o[0]:.0f} | {t['chainbest'] + o[0]:.0f} | {(t['chainbest'] + o[0]) / cf:.2f} | {(t['im'] + o[0]) / cf:.2f} |")
 
 out.append("\n## Errors against the plain kernel (largest relative error of any variant) and failed variants\n")
 bad = []
