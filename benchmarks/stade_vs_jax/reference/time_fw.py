@@ -79,15 +79,34 @@ def versions(jax):
     return d
 
 
+def unread_names(f, scal, host):
+    """Names of the arrays that the function f never reads. The case files hold every array of the STADE kernel, the output buffers included.
+    The JAX function makes its own outputs, so an output buffer that it does not read is dead weight on the device (found 2026-11-29)."""
+    import jax
+    sds = {k: jax.ShapeDtypeStruct(v.shape, v.dtype) for k, v in host.items()}
+    jp = jax.make_jaxpr(lambda A: f({**scal, **A}))(sds).jaxpr
+    names = sorted(sds)                                  # a dict is flattened in key order
+    if len(names) != len(jp.invars):
+        raise RuntimeError("jaxpr has %d inputs for %d arrays" % (len(jp.invars), len(names)))
+    lit = lambda v: hasattr(v, "val")                    # a Literal has a value, a Var has not
+    used = {v for e in jp.eqns for v in e.invars if not lit(v)} | {v for v in jp.outvars if not lit(v)}
+    return [n for n, v in zip(names, jp.invars) if v not in used]
+
+
 def run_jax(meta, args, roles, warmup, reps, phase):
     import jax, jax.numpy as jnp
     from jax_ref import FUNCS
     f = FUNCS[meta["kernel"]]
-    keys = [k for k in roles["indeps"] if k in args and isinstance(args[k], np.ndarray) and args[k].dtype == DT]
     jax.block_until_ready(jnp.zeros(1) + 1)       # context and runtime start-up
     mem0 = smi_mb()
-    dev = {k: (jax.device_put(v) if isinstance(v, np.ndarray) else v) for k, v in args.items()}
-    jax.block_until_ready([v for v in dev.values() if not isinstance(v, (int, float))])
+    # memory and diag phases: an array that the function never reads stays off the device (it would count as memory that JAX does not need)
+    dead = []
+    if phase.startswith(("mem", "diag")) and not os.environ.get("JAX_KEEP_UNREAD"):
+        dead = unread_names(f, {k: v for k, v in args.items() if not isinstance(v, np.ndarray)}, {k: v for k, v in args.items() if isinstance(v, np.ndarray)})
+    dev = {k: (jax.ShapeDtypeStruct(v.shape, v.dtype) if k in dead else jax.device_put(v) if isinstance(v, np.ndarray) else v) for k, v in args.items()}
+    jax.block_until_ready([v for v in dev.values() if isinstance(v, jax.Array)])
+    # the differentiated arrays: the independents of the role file that the function reads (the role file also lists the output buffers, which JAX does not read)
+    keys = [k for k in roles["indeps"] if k in args and k not in dead and isinstance(args[k], np.ndarray) and args[k].dtype == DT]
     scal = {k: v for k, v in dev.items() if not isinstance(v, jax.Array)}
     arrs = {k: v for k, v in dev.items() if isinstance(v, jax.Array)}
     # output shapes without running the function (an eager probe would grow the allocator's high-water mark)
@@ -106,7 +125,8 @@ def run_jax(meta, args, roles, warmup, reps, phase):
 
     res = {"phase": phase, "dtype": np.dtype(DT).name, "x64": bool(jax.config.jax_enable_x64),
            "matmul_precision": str(jax.config.jax_default_matmul_precision), "outputs": outk, "differentiated": keys, "versions": versions(jax),
-           "input_mb": sum(v.nbytes for v in args.values() if isinstance(v, np.ndarray)) / 1e6}
+           "input_mb": sum(v.nbytes for v in args.values() if isinstance(v, np.ndarray)) / 1e6,
+           "unread_names": dead, "unread_mb": sum(args[k].nbytes for k in dead) / 1e6}
     memph = phase in ("mem_primal", "mem_adjoint")
     if memph:
         res["mem_context_mb"] = mem0
