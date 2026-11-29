@@ -405,6 +405,17 @@ Limits of the checks:
 - `tools/cpu_standin.py` runs the CPU functions on the device arrays, so it tests the plumbing and not the Float32 device code. It skips the type check of the stacks, because the CPU function builds them in Float64.
 - `work/f32/shim32.jl` (not part of the kit) ran the generated Float32 code of unet2 in the CPU shim of the tests. The shim does not run the warp atomic options of the default plan.
 
+### 12.1 JAX diagnostic phases (added 2026-11-29)
+
+| Item | How |
+|---|---|
+| Phases | `diag_primal` and `diag_adjoint` in `reference/time_fw.py`. They compile the JAX program ahead of time and read it (`reference/jax_diag.py`). |
+| Output | Convolution algorithms and workspace, `memory_analysis()`, `memory_stats()` at four stages, time of the compiled program. |
+| Variants | The JAX configs `Ja0` (Float64) and `J32a0` (Float32) set `XLA_FLAGS=--xla_gpu_autotune_level=0`. |
+| Plan | Use `--plan-file` of `build_job.py`. A diag phase needs a fresh process for each program, because the memory peak counts from the start of the process. |
+| Tables | `python3 cluster/jax_f32_causes.py RESULT.json --f32 F32FULL1_result.json --out TABLES.md` |
+| Result | `results/plan_2026-11-29/JAX_F32_CAUSES.md` |
+
 ## Appendix A. Files of this folder
 
 | Purpose | Path |
