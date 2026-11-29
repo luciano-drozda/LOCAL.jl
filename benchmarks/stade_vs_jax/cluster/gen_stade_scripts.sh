@@ -24,7 +24,7 @@ import os
 ks = sys.argv[2].split() or list(SZ)
 n = int(os.environ.get("MAX_SIZES", "0")) or None
 ex = [x + "!" for x in os.environ.get("VERIFY_SIZES", "").split()]
-print(" ".join(f"{k}:cuda:1:" + "+".join(["tiny!"] + ex + SZ[k][:n]) for k in ks))
+print(" ".join(f"{k}:cuda:1:" + "+".join(["tiny!"] + ex + [x for x in SZ[k][:n] if x + "!" not in ex]) for k in ks))
 PY
 )
 CONFIGS="${CONFIGS:-C A}"

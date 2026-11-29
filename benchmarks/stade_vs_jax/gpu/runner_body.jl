@@ -203,6 +203,9 @@ function run_size(label, verify)
         fcpu = getfield(@__MODULE__, Symbol(NAME))
         fcpu([cp[nm] for nm in _ckname(fcpu)]...)
         res["primal_relerr"] = maximum(_relerr(cp[n], Array(dev[n])) for n in DEPS)
+        # per array, and the number of elements that are zero on one side only (a ReLU kink that the rounding of the device moved)
+        res["primal_relerr_by"] = Dict{String,Any}(string(n) => _relerr(cp[n], Array(dev[n])) for n in DEPS)
+        res["zero_pattern_diffs"] = sum(count((cp[n] .== 0) .!= (Array(dev[n]) .== 0)) for n in DEPS)
         # adjoint: CPU against device
         hb = Dict{Symbol,Any}(n => (v isa AbstractArray ? copy(v) : v) for (n, v) in host)
         fbc = getfield(@__MODULE__, Symbol(NAME * "_b")); fic = getfield(@__MODULE__, Symbol("initstacks_" * NAME * "_b"))
@@ -211,6 +214,8 @@ function run_size(label, verify)
         fbc(hv...)
         reset_a!(); res["first_adjoint_call_s"] = @elapsed (fb(vals...); _sync())
         res["grad_relerr"] = maximum(_relerr(hg[n], Array(g[n])) for n in keys(g))
+        res["grad_relerr_by"] = Dict{String,Any}(string(n) => _relerr(hg[n], Array(g[n])) for n in keys(g))
+        res["grad_l1_by"] = Dict{String,Any}(string(n) => (let a = hg[n], b = Array(g[n]); sum(abs.(a .- b)) / max(sum(abs.(a)), 1e-300) end) for n in keys(g))
     else
         reset_a!(); res["first_adjoint_call_s"] = @elapsed (fb(vals...); _sync())
     end
