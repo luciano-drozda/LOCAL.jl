@@ -14,10 +14,11 @@ include(joinpath(@__DIR__, "sabotage_run.jl"))
 #     agree with the twins without it (to 1e-12) and with the plain kernel, the shim reports no conflict and the outputs are not all zero;
 #   - the keyword: false with the variable on is the default plan; true with the variable off is the gather plan; the default plan is the same text as the keyword false; with precision
 #     Float32 the gather is off (the tables are Float64 integers: a Float32 cannot hold an index of 2^24 or more).
-# SABOTAGE edits of the generator, each of which one check must catch. Four guards have no entry because the code cannot reach them: the test that the channel stride is the window size
-# (it holds by construction of the nest), the test that no raw k is left in an index (every k of an index sits in a decode atom), the test that the rest of the B index reads only the
-# parameters, the column and the window offsets (the classification of the operands has refused any other variable before), and the 48 KB limit of the tables (the largest tile with
-# its two tables takes 26 KB).
+#   - other shapes of convolution (v0.6.65, second pass): a window of 5 x 5, a window of 7 x 7 over two segments (its tables do not fit with the 64-column tile: the table is dropped for
+#     that tile, the weight index stays, and no emitted kernel asks for more than 48 KB of shared memory), and a strided convolution without padding.
+# SABOTAGE edits of the generator, each of which one check must catch. Three guards have no entry because the code cannot reach them: the test that the channel stride is the window size
+# (it holds by construction of the nest), the test that no raw k is left in an index (every k of an index sits in a decode atom), and the test that the rest of the B index reads only
+# the parameters, the column and the window offsets (the classification of the operands has refused any other variable before).
 
 isdefined(Main, :STADE) || include(joinpath(@__DIR__, "..", "src", "STADE.jl"))
 isdefined(Main, :conv_sources) || include(joinpath(@__DIR__, "validate_conv_contraction.jl"))
@@ -45,6 +46,41 @@ const CG_W2 = """function cgw(img, w1, b1, a1, n, c0, c)
 end"""
 # the same, with the window stored column first: every coefficient of the weight index is a whole number, and none is the stride of its loop
 const CG_W3 = replace(replace(CG_W2, "function cgw(" => "function cgx("), "w1[(((oc1 - 1) * 3 + ky - 1) * 3 + kx - 1) * c0 + ci]" => "w1[((oc1 - 1) * c0 + ci - 1) * 9 + (kx - 1) * 3 + ky]")
+# a window of 5 x 5 (clamped), a window of 7 x 7 over two segments, and a strided convolution without padding (the input is 2n + 1 wide)
+const CG_K5 = replace(CG_W2, "function cgw(" => "function cg5(", "ky = 1:3" => "ky = 1:5", "kx = 1:3" => "kx = 1:5", "py1 + ky - 2" => "py1 + ky - 3", "px1 + kx - 2" => "px1 + kx - 3",
+                      "(((oc1 - 1) * 3 + ky - 1) * 3 + kx - 1) * c0 + ci" => "((oc1 - 1) * c0 + ci - 1) * 25 + (ky - 1) * 5 + kx")
+const CG_S7 = replace(SKIP_SRC, "function cvs(" => "function cv7(", "ky = 1:3" => "ky = 1:7", "kx = 1:3" => "kx = 1:7", "ky2 = 1:3" => "ky2 = 1:7", "kx2 = 1:3" => "kx2 = 1:7",
+                      "py + ky - 2" => "py + ky - 4", "px + kx - 2" => "px + kx - 4", "py + ky2 - 2" => "py + ky2 - 4", "px + kx2 - 2" => "px + kx2 - 4",
+                      "* 9 + (ky - 1) * 3 + kx" => "* 49 + (ky - 1) * 7 + kx", "* 9 + (ky2 - 1) * 3 + kx2" => "* 49 + (ky2 - 1) * 7 + kx2")
+const CG_ST = """function cgs(img, w1, b1, a1, n, nin, c0, c)
+    for i1 = 1:c * n * n
+        px1 = mod(i1 - 1, n) + 1
+        py1 = mod(div(i1 - 1, n), n) + 1
+        oc1 = div(i1 - 1, n * n) + 1
+        s1 = b1[oc1]
+        for ci = 1:c0
+            for ky = 1:3
+                for kx = 1:3
+                    s1 += w1[((oc1 - 1) * c0 + ci - 1) * 9 + (ky - 1) * 3 + kx] * img[((ci - 1) * nin + 2 * (py1 - 1) + ky - 1) * nin + 2 * (px1 - 1) + kx]
+                end
+            end
+        end
+        a1[i1] = max(s1, 0.0)
+    end
+    return nothing
+end"""
+function cg_k5args(sd; n = 8, c0 = 2, c = 4)
+    r = Random.Xoshiro(sd)
+    return Any[STADE.val_randn(r, c0 * n * n), STADE.val_randn(r, 25 * c * c0), STADE.val_randn(r, c), zeros(c * n * n), n, c0, c]
+end
+function cg_s7args(sd; n = 8, c1 = 2, c2 = 2, co = 3)
+    r = Random.Xoshiro(sd); n2 = n ÷ 2
+    return Any[STADE.val_randn(r, c1 * n2 * n2), STADE.val_randn(r, c2 * n * n), STADE.val_randn(r, 49 * co * (c1 + c2)), STADE.val_randn(r, co), zeros(co * n * n), n, n2, c1, c2, co]
+end
+function cg_stargs(sd; n = 6, c0 = 2, c = 4)
+    r = Random.Xoshiro(sd); nin = 2n + 1
+    return Any[STADE.val_randn(r, c0 * nin * nin), STADE.val_randn(r, 9 * c * c0), STADE.val_randn(r, c), zeros(c * n * n), n, nin, c0, c]
+end
 function cg_wargs(sd; n = 9, c0 = 3, c = 5)
     r = Random.Xoshiro(sd)
     return Any[STADE.val_randn(r, c0 * n * n), STADE.val_randn(r, 9 * c * c0), STADE.val_randn(r, c), zeros(c * n * n), n, c0, c]
@@ -154,6 +190,26 @@ function cg_unit_checks()
         check(n16g.shmem - n16.shmem == 8 * 9 * 16 * nseg, "$label: a tile of 16 columns grows by tables of 16 columns")
         check(!occursin("unsafe_trunc", string(e0.kdef)) && occursin("unsafe_trunc", string(e1.kdef)), "$label: the table is read only with the gather")
     end
+    # ---- other shapes: the tables of a window of 5 x 5, and the limit of shared memory with a window of 7 x 7 over two segments
+    d5 = cg_desc(CG_K5); d7 = cg_desc(CG_S7); dt = cg_desc(CG_ST)
+    check(d5 !== nothing && d7 !== nothing && dt !== nothing, "shapes: the twins of the 5 x 5, the 7 x 7 and the strided convolution are recognized")
+    if d5 !== nothing && d7 !== nothing && dt !== nothing
+        p5 = STADE.cgen_gather_prepare(d5); p7 = STADE.cgen_gather_prepare(d7); pt = STADE.cgen_gather_prepare(dt)
+        check(p5 !== nothing && p5.a !== nothing && p5.b !== nothing && p5.b[1].T == 25, "shapes: a window of 5 x 5 has one table of 25 offsets")
+        check(p7 !== nothing && p7.a !== nothing && p7.b !== nothing && length(p7.b) == 2 && all(t -> t.T == 49, p7.b), "shapes: a window of 7 x 7 over two segments has two tables of 49 offsets")
+        check(pt !== nothing && pt.a !== nothing && pt.b !== nothing && pt.b[1].T == 9, "shapes: a strided convolution without padding has a table of 9 offsets")
+        e5 = STADE.cgen_contraction_emit(d5; cmin = 1); e5g = STADE.cgen_contraction_emit(d5; cmin = 1, gather = true)
+        check(e5g.shmem - e5.shmem == 8 * 25 * 64, "shapes: the table of 25 offsets takes 25 x 64 doubles ($(e5g.shmem - e5.shmem) bytes)")
+        # no kernel of any tile shape asks for more than 48 KB, and the 64-column tile of the 7 x 7 convolution has dropped its tables but not its weight index
+        over = Any[]
+        for bn in (16, 32, 64), bm in (16, 32, 64), (nm, d) in (("7 x 7", d7), ("5 x 5", d5))
+            e = STADE.cgen_contraction_emit(d; cmin = 1, bn = bn, bm = bm, gather = true)
+            e.shmem > 49152 && push!(over, (nm, bn, bm, e.shmem))
+        end
+        check(isempty(over), "shapes: no tile of the 5 x 5 or the 7 x 7 convolution asks for more than 48 KB of shared memory $(over)")
+        e7 = STADE.cgen_contraction_emit(d7; cmin = 1, gather = true); e7n = STADE.cgen_contraction_emit(d7; cmin = 1, bn = 16, gather = true)
+        check(!occursin("unsafe_trunc", string(e7.kdef)) && occursin("(__ct_kf - 1)]", string(e7.kdef)) && occursin("unsafe_trunc", string(e7n.kdef)), "shapes: the 64-column tile of the 7 x 7 convolution drops the tables and keeps the weight index, the 16-column tile keeps both")
+    end
     return bad
 end
 
@@ -165,13 +221,16 @@ function cg_end_checks()
                 ("convolution n=12 c0=1 c=16 co=2", S.fwd, :cvk, conv_fargs(1; n = 12, c0 = 1, c = 16, co = 2), 7),
                 ("skip n=8 c1=3 c2=2 co=5", SKIP_SRC, :cvs, skip_fargs(3), 5), ("skip n=10 c1=5 c2=9 co=4", SKIP_SRC, :cvs, skip_fargs(3; n = 10, c1 = 5, c2 = 9, co = 4), 5),
                 ("skip n=16 c1=16 c2=16 co=16", SKIP_SRC, :cvs, skip_fargs(3; n = 16, c1 = 16, c2 = 16, co = 16), 5),
-                ("weights [oc][ky][kx][ci]", CG_W2, :cgw, cg_wargs(5), 4), ("weights [oc][ci][kx][ky]", CG_W3, :cgx, cg_wargs(6), 4)]
+                ("weights [oc][ky][kx][ci]", CG_W2, :cgw, cg_wargs(5), 4), ("weights [oc][ci][kx][ky]", CG_W3, :cgx, cg_wargs(6), 4),
+                ("window 5 x 5", CG_K5, :cg5, cg_k5args(7), 4), ("window 5 x 5 n=9 c0=3 c=3", CG_K5, :cg5, cg_k5args(7; n = 9, c0 = 3, c = 3), 4),
+                ("skip window 7 x 7", CG_S7, :cv7, cg_s7args(8), 5), ("skip window 7 x 7 n=12 c1=3 c2=1 co=2", CG_S7, :cv7, cg_s7args(8; n = 12, c1 = 3, c2 = 1, co = 2), 5),
+                ("strided, no padding", CG_ST, :cgs, cg_stargs(9), 4), ("strided, no padding n=5 c0=3 c=2", CG_ST, :cgs, cg_stargs(9; n = 5, c0 = 3, c = 2), 4)]
     for (label, src, entry, args, iout) in cases
         try
             a = cg_run(src, entry, args, 1; gather = true); b = cg_run(src, entry, args, 1; gather = false); c = cg_run(src, entry, args, 0)
             tw = cg_twins(a)
-            # every twin of the plan reads a table (the twin of every tile shape), except for the weights that are not linear: they keep the table too
-            alltab = !isempty(tw) && all(k -> occursin("unsafe_trunc", string(k)), tw)
+            # every twin of the plan reads a table (the twin of every tile shape); with a window of 7 x 7 over two segments the tiles of 64 columns have dropped theirs
+            alltab = !isempty(tw) && (src == CG_S7 ? any(k -> occursin("unsafe_trunc", string(k)), tw) && any(k -> !occursin("unsafe_trunc", string(k)), tw) : all(k -> occursin("unsafe_trunc", string(k)), tw))
             check(con_relerr(a, b) <= 1e-12 && con_relerr(a, c) <= 1e-12 && isempty(a.conflicts) && any(x != 0 for x in a.outs[iout]) && count(conv_is_twin, a.launched) >= 1 && alltab,
                   "$label: $(length(tw)) twins all read a table, outputs agree with the twins without it ($(round(con_relerr(a, b), sigdigits = 2))) and with the plain kernel ($(round(con_relerr(a, c), sigdigits = 2)))")
         catch e
@@ -240,6 +299,7 @@ function validate_conv_gather(; phases = (:units, :end, :sabotage), slice = 1:ty
             ("stade_gpu does not pass the keyword on", "keep_forward, cublas_batched, conv_gather = conv_gather && p === Float64))", "keep_forward, cublas_batched))"),
             ("stade_cuda does not pass the keyword on", "keep_forward, cublas_batched, conv_gather, skip_empty, row_block, col_block, serial_loops, glue_kernels)\nstade_amdgpu(", "keep_forward, cublas_batched, skip_empty, row_block, col_block, serial_loops, glue_kernels)\nstade_amdgpu("),
             ("the decode atoms are not recorded", "decs === nothing || push!(decs, (hi = loops[j].hi", "decs === nothing || false && push!(decs, (hi = loops[j].hi"),
+            ("the 48 KB limit of the tables is not enforced", "> 49152) && (gb = nothing; gtab = 0)", "> 49152000) && (gb = nothing; gtab = 0)"),
             ("the tables are used without a barrier", "        push!(body, call(:sync_threads))\n    end\n    # the variables derived from the column", "    end\n    # the variables derived from the column"),
         ]
         mktempdir() do tmp
