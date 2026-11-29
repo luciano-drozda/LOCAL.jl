@@ -8,6 +8,9 @@
 # plan.tsv, tab separated: fw config kernel size phases. For STADE the size is "-" (a profile phase gives the size label, for example bench_1e6). phases is a comma list.
 # The JAX config J runs in float64. The JAX config J32 runs in float32 (BENCH_DTYPE=float32, x64 off).
 # A config name that ends in a0 (Ja0, J32a0) runs with XLA_FLAGS=--xla_gpu_autotune_level=0 (no search for the convolution algorithm).
+# The STADE config D is a copy of the script of config A, run with STADE_SKIP_DEAD=1: the adjoint memory phase puts an empty array in place of every primal array that the
+# generated launcher never mentions, and the time phase (verify size only) compares the gradient with and without them. Config X is D with STADE_DEAD_FORCE=u:
+# a used array is forced into the set, so the check must fail. Configs Z and Y are C and A without the zeroing of the cotangent of the unread arrays (tools/patch_nozero.py).
 # The phases diag_primal and diag_adjoint read the compiled program of JAX (reference/jax_diag.py).
 # The phases prof_primal and prof_adjoint run under nsys, the phase ncu_adjoint runs the adjoint under ncu (cluster/prof_cmd.sh).
 # Each run is one process. Each run writes OUT/NNNN/{info.txt,out.json,err.txt,gpu_before.json,gpu.json}.
@@ -51,8 +54,11 @@ while IFS=$'\t' read -r fw cfg k sz phases; do
                 env STADE_PHASE="$ph" STADE_SIZE="$sz" BENCH_CONFIG="$cfg" "$JULIA_BIN" --startup-file=no --project="$JPROJ" "$BUNDLE/stade/${k}_${cfg}.jl";;
       ncu_*)  run_one stade "$cfg" "$k" "$sz" "$ph" "${STADE_RUN_TMO:-1800}" $PROF ncu \
                 env STADE_PHASE="prof_${ph#ncu_}" STADE_SIZE="$sz" BENCH_CONFIG="$cfg" "$JULIA_BIN" --startup-file=no --project="$JPROJ" "$BUNDLE/stade/${k}_${cfg}.jl";;
-      *)      run_one stade "$cfg" "$k" "" "$ph" "${STADE_RUN_TMO:-1800}" \
-                env STADE_PHASE="$ph" BENCH_CONFIG="$cfg" "$JULIA_BIN" --startup-file=no --project="$JPROJ" "$BUNDLE/stade/${k}_${cfg}.jl";;
+      *)      XE=""; case $cfg in D) XE="STADE_SKIP_DEAD=1";; X) XE="STADE_SKIP_DEAD=1 STADE_DEAD_FORCE=u";; esac
+              # D and X check the gradient at the verify size only (the time of config A is measured with config A)
+              [ "$ph" = time ] && case $cfg in D|X) XE="$XE STADE_ONLY_VERIFY=1";; esac
+              run_one stade "$cfg" "$k" "" "$ph" "${STADE_RUN_TMO:-1800}" \
+                env STADE_PHASE="$ph" BENCH_CONFIG="$cfg" $XE "$JULIA_BIN" --startup-file=no --project="$JPROJ" "$BUNDLE/stade/${k}_${cfg}.jl";;
     esac
   done
 done < "$BUNDLE/plan.tsv"

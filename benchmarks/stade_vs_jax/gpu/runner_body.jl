@@ -68,7 +68,7 @@ function _timeit(f, reset!)
 end
 
 # Maps the adjoint's parameters to values: primal arguments, gradient buffers (name * "b"), stacks.
-function _adj_setup(fb, finit, base::Dict{Symbol,Any}, zer)
+function _adj_setup(fb, finit, base::Dict{Symbol,Any}, zer; like = base)   # like: where a gradient buffer takes its size from
     iname = _ckname(finit)
     st = Base.invokelatest(finit, [base[s] for s in iname]...)
     st = st === nothing ? () : (st isa Tuple ? st : (st,))
@@ -83,12 +83,27 @@ function _adj_setup(fb, finit, base::Dict{Symbol,Any}, zer)
         elseif occursin("_stack", s)
             si += 1; push!(vals, st[si])
         elseif endswith(s, "b") && haskey(base, Symbol(s[1:end-1]))
-            b = Symbol(s[1:end-1]); buf = zer(base[b]); g[b] = buf; push!(vals, buf)
+            b = Symbol(s[1:end-1]); buf = zer(like[b]); g[b] = buf; push!(vals, buf)
         else
             error("cannot map adjoint argument $nm")
         end
     end
     return vals, g, st
+end
+
+# Arrays of the primal that the generated adjoint launcher never mentions (environment STADE_SKIP_DEAD=1). The adjoint does not use them, so a
+# memory run can give it an empty array of the same type. STADE_DEAD_FORCE (a comma list of names) adds names to the set: a test of the check only.
+function _dead_set(host)
+    get(ENV, "STADE_SKIP_DEAD", "0") == "1" || return Symbol[]
+    m = match(Regex("^function " * NAME * "_b_cuda\\((.*?)\\)\\n(.*?)^end\\s*\$", "ms"), read(@__FILE__, String))
+    m === nothing && error("no function ", NAME, "_b_cuda in ", @__FILE__)
+    names = [Symbol(strip(a)) for a in split(m.captures[1], ",")]
+    stacks = Set(_ckname(getfield(@__MODULE__, Symbol("initstacks_" * NAME * "_b_" * SUFFIX))))
+    d = [n for n in names if haskey(host, n) && host[n] isa AbstractArray && !(n in stacks) && !occursin(Regex("\\b" * string(n) * "\\b"), m.captures[2])]
+    for s in split(get(ENV, "STADE_DEAD_FORCE", ""), ","; keepempty = false)
+        Symbol(s) in d || push!(d, Symbol(s))
+    end
+    return d
 end
 
 _zdev(x) = CUDA.zeros(eltype(x), size(x)...)
@@ -121,22 +136,24 @@ function run_size(label, verify)
     # A Float32 run rounds the inputs and the seeds once, so that the CPU reference (Float64) and the device compute from the same numbers.
     PREC === Float64 || (args = Pair{Symbol,Any}[n => (v isa AbstractArray && eltype(v) <: AbstractFloat ? Float64.(PREC.(v)) : v) for (n, v) in args])
     host = Dict{Symbol,Any}(args)
+    DEAD = PHASE == "mem_adjoint" ? _dead_set(host) : Symbol[]   # only the adjoint memory phase gives the adjoint empty arrays
     rng = MersenneTwister(7)
     seed = Dict{Symbol,Vector{Float64}}(n => Float64.(PREC.(randn(rng, length(host[n])))) for n in DEPS)
     orig = Dict{Symbol,Any}(n => copy(v) for (n, v) in args if v isa AbstractArray)       # host, Float64: the reference
     origd = Dict{Symbol,Any}(n => _dv(v) for (n, v) in orig)                               # the same values in the element type of the device
     seedd = Dict{Symbol,Any}(n => PREC.(v) for (n, v) in seed)
-    dev = Dict{Symbol,Any}(n => (v isa AbstractArray ? _arr(_dv(v)) : v) for (n, v) in args)
+    dev = Dict{Symbol,Any}(n => (v isa AbstractArray ? _arr(_dv(n in DEAD ? similar(v, 0) : v)) : v) for (n, v) in args)
     _check_eltypes("inputs", dev)
     res["precision"] = string(PREC)
     @isdefined(AUDIT_F64_WORDS) && (res["audit_f64_words"] = AUDIT_F64_WORDS; res["audit_f64_literals"] = AUDIT_F64_LITERALS)
     res["input_mb"] = _nbytes(dev) / 1e6
+    isempty(DEAD) || (res["dead_args_mb"] = Dict{String,Any}(string(n) => sizeof(origd[n]) / 1e6 for n in DEAD))   # the bytes that the run did not put on the device
     if ISMEM; _settle(); res["mem_inputs_mb"] = _rd(_used_dev(), mem0); res["live_inputs_mb"] = _live_mb(); end
     fp = getfield(@__MODULE__, Symbol(NAME * "_" * SUFFIX))
     fb = getfield(@__MODULE__, Symbol(NAME * "_b_" * SUFFIX))
     fi = getfield(@__MODULE__, Symbol("initstacks_" * NAME * "_b_" * SUFFIX))
     pargs = [dev[nm] for nm in _ckname(fp)]
-    reset_p!() = (for n in DEPS; copyto!(dev[n], origd[n]); end; nothing)
+    reset_p!() = (for n in DEPS; n in DEAD || copyto!(dev[n], origd[n]); end; nothing)
 
     # profile phases: 3 calls inside the profiler range. The reset before each call (outside the call) is inside the range too, so the kernels
     # of the reset (fill!) appear in the trace. The report sets them apart by name.
@@ -166,10 +183,10 @@ function run_size(label, verify)
         return res
     end
 
-    vals, g, st = _adj_setup(fb, fi, dev, _zdev)
+    vals, g, st = _adj_setup(fb, fi, dev, _zdev; like = isempty(DEAD) ? dev : origd)
     _check_eltypes("adjoint arguments", zip(_ckname(fb), vals))
     reset_a!() = begin
-        for n in DEPS; copyto!(dev[n], origd[n]); end
+        for n in DEPS; n in DEAD || copyto!(dev[n], origd[n]); end
         for (n, buf) in g
             n in DEPS ? copyto!(buf, seedd[n]) : fill!(buf, 0)
         end
@@ -216,6 +233,18 @@ function run_size(label, verify)
         res["grad_relerr"] = maximum(_relerr(hg[n], Array(g[n])) for n in keys(g))
         res["grad_relerr_by"] = Dict{String,Any}(string(n) => _relerr(hg[n], Array(g[n])) for n in keys(g))
         res["grad_l1_by"] = Dict{String,Any}(string(n) => (let a = hg[n], b = Array(g[n]); sum(abs.(a .- b)) / max(sum(abs.(a)), 1e-300) end) for n in keys(g))
+        # STADE_SKIP_DEAD: the same adjoint call with an empty array in place of every dead one must give the same gradient (a used array would change it)
+        let dead = _dead_set(host)
+            if get(ENV, "STADE_SKIP_DEAD", "0") == "1"
+                dev2 = copy(dev); for n in dead; dev2[n] = _arr(_dv(similar(host[n], 0))); end
+                vals2, g2, _ = _adj_setup(fb, fi, dev2, _zdev; like = dev)
+                for n in DEPS; n in dead || copyto!(dev[n], origd[n]); end
+                for (n, buf) in g2; n in DEPS ? copyto!(buf, seedd[n]) : fill!(buf, 0); end
+                fb(vals2...); _sync()
+                res["dead_args_mb"] = Dict{String,Any}(string(n) => sizeof(origd[n]) / 1e6 for n in dead)
+                res["dead_args_grad_maxdiff"] = maximum(maximum(abs.(Array(g2[n]) .- Array(g[n])); init = 0.0) for n in keys(g))
+            end
+        end
     else
         reset_a!(); res["first_adjoint_call_s"] = @elapsed (fb(vals...); _sync())
     end
@@ -286,7 +315,7 @@ end
 # a profile phase runs the one size named in STADE_SIZE
 _psz = get(ENV, "STADE_SIZE", "")
 ISPROF && ((!isempty(_psz) && any(x -> x[1] == _psz, SIZES)) || error("STADE_SIZE=\"$_psz\" is not a size of $NAME"))
-for (label, verify) in (PHASE == "time" ? SIZES : ISPROF ? filter(x -> x[1] == _psz, SIZES) : filter(x -> !x[2], SIZES))
+for (label, verify) in (PHASE == "time" ? (get(ENV, "STADE_ONLY_VERIFY", "0") == "1" ? filter(x -> x[2], SIZES) : SIZES) : ISPROF ? filter(x -> x[1] == _psz, SIZES) : filter(x -> !x[2], SIZES))
     r = try
         run_size(label, verify)
     catch err
