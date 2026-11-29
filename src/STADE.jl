@@ -16410,10 +16410,10 @@ function cgen_cublas_plan(d, minwork::Int)
 end
 
 # The plan of a forward product whose sums go to a zero scratch array `scratch` at (t - 1) * N + o (descriptor `d` of cgen_contraction_kernel): the gemm adds the products into it.
-function cgen_cublas_forward_plan(d, scratch::Symbol, minwork::Int; beta::Float64 = 1.0)
+function cgen_cublas_forward_plan(d, scratch::Symbol, minwork::Int; beta::Float64 = 1.0, batched::Bool = cgen_cublas_batched())
     (get(d, :accs, nothing) === nothing && get(d, :terms, nothing) === nothing && !get(d, :convk, false)) || return nothing
     isempty(get(d, :colpre, Any[])) || return nothing
-    get(d, :batchvar, nothing) === nothing || return cgen_cublas_batched() ? cgen_cublas_batched_plan(d, scratch, minwork; beta) : nothing
+    get(d, :batchvar, nothing) === nothing || return batched ? cgen_cublas_batched_plan(d, scratch, minwork; beta) : nothing
     get(d, :headcol, false) && return nothing
     (hasproperty(d.A, :idx) && !hasproperty(d.A, :segs) && !hasproperty(d.B, :segs) && d.rowbase == 1 && d.colbase == 1) || return nothing
     u, cv, v = d.rowvar, d.colvar, d.kvar
@@ -16427,7 +16427,7 @@ function cgen_cublas_forward_plan(d, scratch::Symbol, minwork::Int; beta::Float6
     return cgen_cublas_core(d.A.arr, d.A.idx, d.B.arr, d.B.idx, scratch, cidx, u, cv, v, Dict{Symbol,Any}(u => 1, v => lo, cv => 1), d.Mh, d.Nh, d.Kh, d.extra, minwork; lenC = Expr(:call, :*, d.Mh, d.Nh), beta)
 end
 
-# Opt-in (STADE_CUBLAS_BATCHED=1): a batched forward product (the heads of an attention) goes to one strided-batched cuBLAS call. The default stays the tiled kernel.
+# Opt-in (stade_gpu keyword `cublas_batched`, default from the variable STADE_CUBLAS_BATCHED=1): a batched forward product (the heads of an attention) goes to one strided-batched cuBLAS call. The default stays the tiled kernel.
 cgen_cublas_batched() = get(ENV, "STADE_CUBLAS_BATCHED", "0") == "1"
 
 # One operand of a strided-batched gemm: the pointer of its first element, the leading dimension, the transpose flag and the conditions under which the matrices exist.
@@ -16505,7 +16505,7 @@ function cgen_cublas_batched_plan(d, scratch::Symbol, minwork::Int; beta::Float6
 end
 
 # The stage of an adjoint kernel (built with the sum of the products alone)
-cgen_cublas_stage_plan(fst, minwork::Int) = (fst.pure && length(fst.scratch) == 1) ? cgen_cublas_forward_plan(fst.desc, fst.scratch[1], minwork) : nothing
+cgen_cublas_stage_plan(fst, minwork::Int; batched::Bool = cgen_cublas_batched()) = (fst.pure && length(fst.scratch) == 1) ? cgen_cublas_forward_plan(fst.desc, fst.scratch[1], minwork; batched) : nothing
 
 # The plain kernel of a forward product with the loop replaced by `acc = acc + scratch[idx]`: the sum of the products comes from a gemm. One loop, one sum of one product.
 function cgen_cublas_forward(kdef, scratch::Symbol)
@@ -16554,7 +16554,7 @@ end
 # A kernel launched exactly once in the host function, and outside every loop.
 cgen_launch_once(nlaunch, ntop, b::Symbol) = get(nlaunch, b, 0) == 1 && get(ntop, b, 0) == 1
 
-# Opt-in (STADE_KEEP_FORWARD=1): the scratch array of a forward cuBLAS product stays alive until the adjoint stage that computes the same product, which then skips it.
+# Opt-in (stade_gpu keyword `keep_forward`, default from the variable STADE_KEEP_FORWARD=1): the scratch array of a forward cuBLAS product stays alive until the adjoint stage that computes the same product, which then skips it.
 cgen_keep_forward() = get(ENV, "STADE_KEEP_FORWARD", "0") == "1"
 
 # The signature of the gemm of a plan without its scratch array and its beta: two plans with the same call compute the same product into a scratch array.
@@ -16571,7 +16571,7 @@ end
 # Adds the contraction twin of every kernel that has one and wraps the launch statement: the twin when its condition holds, the statement as it was otherwise.
 # A forward product gets one tiled kernel. An adjoint product gets a kernel that stores the seeds in a scratch array (allocated by the host function) and one
 # tiled kernel per atomic statement.
-function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin::Int = cgen_contraction_min(), cublas::Int = 0, keep_forward::Bool = cgen_keep_forward())
+function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin::Int = cgen_contraction_min(), cublas::Int = 0, keep_forward::Bool = cgen_keep_forward(), cublas_batched::Bool = cgen_cublas_batched())
     fwd = Dict{Symbol,Any}()
     nar = Dict{Symbol,Any}()
     rows = Dict{Symbol,Any}()
@@ -16588,7 +16588,7 @@ function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin
             if cublas > 0 && get(d, :accs, nothing) === nothing
                 sc = Symbol("__cfs_", nm)
                 kf = cgen_cublas_forward(k, sc)
-                cpf = kf === nothing ? nothing : cgen_cublas_forward_plan(d, sc, cublas; beta = 0.0)
+                cpf = kf === nothing ? nothing : cgen_cublas_forward_plan(d, sc, cublas; beta = 0.0, batched = cublas_batched)
                 cpf === nothing || (fcub[nm] = (kdef = kf.kdef, name = kf.name, plan = cpf, scratch = sc, size = get(d, :batchvar, nothing) === nothing ? Expr(:call, :*, d.Mh, d.Nh) : Expr(:call, :*, Expr(:call, :*, d.Mh, d.Nh), d.Bh)))
             end
             # a single sum of an output 16 to 32 wide: a tile of 16 or 32 columns (a 64-wide tile wastes 50 to 75 percent of its products)
@@ -16625,7 +16625,7 @@ function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin
         end
         for (nm, A) in adj
             (A.a.fstage === nothing || !once(nm) || length(A.a.fstage.scratch) != 1) && continue
-            sp = cgen_cublas_stage_plan(A.a.fstage, cublas)
+            sp = cgen_cublas_stage_plan(A.a.fstage, cublas; batched = cublas_batched)
             sp === nothing && continue
             asig[nm] = cgen_cublas_signature(sp, A.a.fstage.scratch[1])
         end
@@ -16707,7 +16707,7 @@ function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin
                         # the probe stands in an operand array for each scratch array: the same element type and rank
                         fprobe = Expr(:call, A.fs.name, plain.args[2:end]..., (A.a.fstage.desc.A.arr for _ in fsc)...)
                         push!(cans, A.fs.can); push!(fitl, fits(A.fs, fprobe))
-                        sp = cublas > 0 ? cgen_cublas_stage_plan(A.a.fstage, cublas) : nothing
+                        sp = cublas > 0 ? cgen_cublas_stage_plan(A.a.fstage, cublas; batched = cublas_batched) : nothing
                         stage = sp === nothing ? tiled(A.fs, fcall) : emit_if(sp.cond, Any[sp.call], Any[tiled(A.fs, fcall)])
                         if kept
                             # the forward gemm of the same product ran: its scratch array is the sum of the products, no zero fill and no second gemm
@@ -21897,7 +21897,7 @@ function cgen_colblock_apply(host::Expr, kernels::Vector{Expr}, backend; minN::I
 end
 
 function stade_gpu(expr::Expr, backend; precision::Union{Nothing, Type{<:AbstractFloat}} = nothing, reduction_threshold::Int = cgen_reduction_threshold_default(),
-                   warp_atomics::Bool = true, warp_runs::Bool = true, sync_free_reduce::Bool = true, reduce_block::Bool = true, hoist_atomics::Bool = true, gather_stencil::Union{Bool,Integer} = true, shared_private::Union{Bool,Integer} = true, coarsen::Integer = 1, coarsen_min::Integer = 256, coarsen_fill::Integer = 65536, coarsen_occ::Real = 0.6, inbounds::Bool = true, dead_scalars::Bool = true, merge_accum::Bool = true, split_reduce::Integer = 16, split_fallback::Integer = 8, split_min_inner::Integer = 256, split_max_out::Integer = 32768, split_gather::Integer = 4, contraction::Integer = 256, reuse_stored::Integer = 1, dead_stack::Integer = 2, fresh_gradient::Bool = false, fresh_check::Bool = false, split_coalesce::Bool = true, cublas::Int = 67108864, skip_empty::Bool = true, row_block::Integer = 256, col_block::Integer = 256, init_hosts = nothing, serial_loops::Bool = true, glue_kernels::Bool = true)
+                   warp_atomics::Bool = true, warp_runs::Bool = true, sync_free_reduce::Bool = true, reduce_block::Bool = true, hoist_atomics::Bool = true, gather_stencil::Union{Bool,Integer} = true, shared_private::Union{Bool,Integer} = true, coarsen::Integer = 1, coarsen_min::Integer = 256, coarsen_fill::Integer = 65536, coarsen_occ::Real = 0.6, inbounds::Bool = true, dead_scalars::Bool = true, merge_accum::Bool = true, split_reduce::Integer = 16, split_fallback::Integer = 8, split_min_inner::Integer = 256, split_max_out::Integer = 32768, split_gather::Integer = 4, contraction::Integer = 256, reuse_stored::Integer = 1, dead_stack::Integer = 2, fresh_gradient::Bool = false, fresh_check::Bool = false, split_coalesce::Bool = true, cublas::Int = 67108864, keep_forward::Bool = cgen_keep_forward(), cublas_batched::Bool = cgen_cublas_batched(), skip_empty::Bool = true, row_block::Integer = 256, col_block::Integer = 256, init_hosts = nothing, serial_loops::Bool = true, glue_kernels::Bool = true)
     shared_private === false && (backend = merge(backend, (shared_private = false,)))
     coarsen > 1 && backend.kernel_tag == "cuda" && (backend = merge(backend, (coarsen = Int(coarsen), coarsen_min = Int(coarsen_min), coarsen_fill = Int(coarsen_fill), coarsen_occ = Float64(coarsen_occ))))
     shared_private isa Bool || (backend = merge(backend, (private_min_ratio = Int(shared_private),)))
@@ -21927,7 +21927,7 @@ function stade_gpu(expr::Expr, backend; precision::Union{Nothing, Type{<:Abstrac
     backend.kernel_tag == "cuda" && skip_empty && ((host, kernels, empty_launches) = cgen_skip_empty(host, kernels, backend))
     fresh = Symbol[]
     backend.kernel_tag == "cuda" && fresh_gradient && ((host, kernels, fresh) = cgen_fresh_gradient(host, kernels, backend))
-    backend.kernel_tag == "cuda" && contraction >= 1 && ((host, kernels) = cgen_contraction_apply(host, kernels, backend; cmin = Int(contraction), cublas = Int(cublas)))
+    backend.kernel_tag == "cuda" && contraction >= 1 && ((host, kernels) = cgen_contraction_apply(host, kernels, backend; cmin = Int(contraction), cublas = Int(cublas), keep_forward, cublas_batched))
     backend.kernel_tag == "cuda" && split_reduce >= 2 && ((host, kernels) = cgen_split_apply(host, kernels, Int(split_reduce), backend; min_inner = Int(split_min_inner), max_out = Int(split_max_out), gather = Int(split_gather), fallback = Int(split_fallback), coalesce = split_coalesce))
     backend.kernel_tag == "cuda" && row_block >= 1 && ((host, kernels) = cgen_rowblock_apply(host, kernels, backend; minN = Int(row_block)))
     backend.kernel_tag == "cuda" && col_block >= 1 && ((host, kernels) = cgen_colblock_apply(host, kernels, backend; minN = Int(col_block)))
@@ -21958,8 +21958,8 @@ function stade_gpu(expr::Expr, backend; precision::Union{Nothing, Type{<:Abstrac
 end
 
 stade_cuda(expr::Expr; precision::Union{Nothing, Type{<:AbstractFloat}} = nothing, reduction_threshold::Int = cgen_reduction_threshold_default(), warp_atomics::Bool = true, warp_runs::Bool = true,
-           sync_free_reduce::Bool = true, reduce_block::Bool = true, hoist_atomics::Bool = true, gather_stencil::Union{Bool,Integer} = true, shared_private::Union{Bool,Integer} = true, coarsen::Integer = 1, coarsen_min::Integer = 256, coarsen_fill::Integer = 65536, coarsen_occ::Real = 0.6, inbounds::Bool = true, dead_scalars::Bool = true, merge_accum::Bool = true, split_reduce::Integer = 16, split_fallback::Integer = 8, split_min_inner::Integer = 256, split_max_out::Integer = 32768, split_gather::Integer = 4, contraction::Integer = 256, reuse_stored::Integer = 1, dead_stack::Integer = 2, fresh_gradient::Bool = false, fresh_check::Bool = false, split_coalesce::Bool = true, cublas::Int = 67108864, skip_empty::Bool = true, row_block::Integer = 256, col_block::Integer = 256, serial_loops::Bool = true, glue_kernels::Bool = true) =
-    stade_gpu(expr, cgen_backend_cuda(); precision, reduction_threshold, warp_atomics, warp_runs, sync_free_reduce, reduce_block, hoist_atomics, shared_private, gather_stencil, coarsen, coarsen_min, coarsen_fill, coarsen_occ, inbounds, dead_scalars, merge_accum, split_reduce, split_fallback, split_min_inner, split_max_out, split_gather, contraction, reuse_stored, dead_stack, fresh_gradient, fresh_check, split_coalesce, cublas, skip_empty, row_block, col_block, serial_loops, glue_kernels)
+           sync_free_reduce::Bool = true, reduce_block::Bool = true, hoist_atomics::Bool = true, gather_stencil::Union{Bool,Integer} = true, shared_private::Union{Bool,Integer} = true, coarsen::Integer = 1, coarsen_min::Integer = 256, coarsen_fill::Integer = 65536, coarsen_occ::Real = 0.6, inbounds::Bool = true, dead_scalars::Bool = true, merge_accum::Bool = true, split_reduce::Integer = 16, split_fallback::Integer = 8, split_min_inner::Integer = 256, split_max_out::Integer = 32768, split_gather::Integer = 4, contraction::Integer = 256, reuse_stored::Integer = 1, dead_stack::Integer = 2, fresh_gradient::Bool = false, fresh_check::Bool = false, split_coalesce::Bool = true, cublas::Int = 67108864, keep_forward::Bool = cgen_keep_forward(), cublas_batched::Bool = cgen_cublas_batched(), skip_empty::Bool = true, row_block::Integer = 256, col_block::Integer = 256, serial_loops::Bool = true, glue_kernels::Bool = true) =
+    stade_gpu(expr, cgen_backend_cuda(); precision, reduction_threshold, warp_atomics, warp_runs, sync_free_reduce, reduce_block, hoist_atomics, shared_private, gather_stencil, coarsen, coarsen_min, coarsen_fill, coarsen_occ, inbounds, dead_scalars, merge_accum, split_reduce, split_fallback, split_min_inner, split_max_out, split_gather, contraction, reuse_stored, dead_stack, fresh_gradient, fresh_check, split_coalesce, cublas, keep_forward, cublas_batched, skip_empty, row_block, col_block, serial_loops, glue_kernels)
 stade_amdgpu(expr::Expr; precision::Union{Nothing, Type{<:AbstractFloat}} = nothing, reduction_threshold::Int = cgen_reduction_threshold_default(), inbounds::Bool = true, dead_scalars::Bool = true) =
     stade_gpu(expr, cgen_backend_amdgpu(); precision, reduction_threshold, inbounds, dead_scalars)
 stade_metal(expr::Expr; precision::Union{Nothing, Type{<:AbstractFloat}} = nothing, reduction_threshold::Int = cgen_reduction_threshold_default(), inbounds::Bool = true, dead_scalars::Bool = true) =
@@ -21971,7 +21971,7 @@ stade_metal(expr::Expr; precision::Union{Nothing, Type{<:AbstractFloat}} = nothi
 # reduction emits BOTH an atomic-accumulate kernel and a mapreduce call, and picks between them at run time on the
 # loop's own trip count; reduction_threshold sets where that switch happens.
 function stade_gpu_file(in_path::String, out_path::String, backend; precision::Union{Nothing, Type{<:AbstractFloat}} = nothing, reduction_threshold::Int = cgen_reduction_threshold_default(),
-                        warp_atomics::Bool = true, warp_runs::Bool = true, sync_free_reduce::Bool = true, reduce_block::Bool = true, hoist_atomics::Bool = true, gather_stencil::Union{Bool,Integer} = true, shared_private::Union{Bool,Integer} = true, coarsen::Integer = 1, coarsen_min::Integer = 256, coarsen_fill::Integer = 65536, coarsen_occ::Real = 0.6, inbounds::Bool = true, dead_scalars::Bool = true, merge_accum::Bool = true, split_reduce::Integer = 16, split_fallback::Integer = 8, split_min_inner::Integer = 256, split_max_out::Integer = 32768, split_gather::Integer = 4, contraction::Integer = 256, reuse_stored::Integer = 1, dead_stack::Integer = 2, fresh_gradient::Bool = false, fresh_check::Bool = false, split_coalesce::Bool = true, cublas::Int = 67108864, skip_empty::Bool = true, row_block::Integer = 256, col_block::Integer = 256, serial_loops::Bool = true, glue_kernels::Bool = true)
+                        warp_atomics::Bool = true, warp_runs::Bool = true, sync_free_reduce::Bool = true, reduce_block::Bool = true, hoist_atomics::Bool = true, gather_stencil::Union{Bool,Integer} = true, shared_private::Union{Bool,Integer} = true, coarsen::Integer = 1, coarsen_min::Integer = 256, coarsen_fill::Integer = 65536, coarsen_occ::Real = 0.6, inbounds::Bool = true, dead_scalars::Bool = true, merge_accum::Bool = true, split_reduce::Integer = 16, split_fallback::Integer = 8, split_min_inner::Integer = 256, split_max_out::Integer = 32768, split_gather::Integer = 4, contraction::Integer = 256, reuse_stored::Integer = 1, dead_stack::Integer = 2, fresh_gradient::Bool = false, fresh_check::Bool = false, split_coalesce::Bool = true, cublas::Int = 67108864, keep_forward::Bool = cgen_keep_forward(), cublas_batched::Bool = cgen_cublas_batched(), skip_empty::Bool = true, row_block::Integer = 256, col_block::Integer = 256, serial_loops::Bool = true, glue_kernels::Bool = true)
     defs = io_read_kernel_bundle(in_path)
     kernels = Expr[]
     hosts = Expr[]
@@ -21981,7 +21981,7 @@ function stade_gpu_file(in_path::String, out_path::String, backend; precision::U
     # two functions that take stacks may share one `initstacks_*`: neither may change it then
     nclaim = count(d -> d isa Expr && d.args[1] isa Expr && !startswith(string(d.args[1].args[1]), "initstacks_") && any(a -> a isa Symbol && endswith(string(a), "_stack"), d.args[1].args[2:end]), defs)
     for expr in defs
-        plan = stade_gpu(expr, backend; precision, reduction_threshold, warp_atomics, warp_runs, sync_free_reduce, reduce_block, hoist_atomics, shared_private, gather_stencil, coarsen, coarsen_min, coarsen_fill, coarsen_occ, inbounds, dead_scalars, merge_accum, split_reduce, split_fallback, split_min_inner, split_max_out, split_gather, contraction, reuse_stored, dead_stack, fresh_gradient, fresh_check, split_coalesce, cublas, skip_empty, row_block, col_block, serial_loops, glue_kernels, init_hosts = (nclaim > 1 ? nothing : inits))
+        plan = stade_gpu(expr, backend; precision, reduction_threshold, warp_atomics, warp_runs, sync_free_reduce, reduce_block, hoist_atomics, shared_private, gather_stencil, coarsen, coarsen_min, coarsen_fill, coarsen_occ, inbounds, dead_scalars, merge_accum, split_reduce, split_fallback, split_min_inner, split_max_out, split_gather, contraction, reuse_stored, dead_stack, fresh_gradient, fresh_check, split_coalesce, cublas, keep_forward, cublas_batched, skip_empty, row_block, col_block, serial_loops, glue_kernels, init_hosts = (nclaim > 1 ? nothing : inits))
         append!(kernels, plan.kernels)
         push!(hosts, plan.host)
         for h in plan.helpers
@@ -22001,8 +22001,8 @@ function stade_gpu_file(in_path::String, out_path::String, backend; precision::U
 end
 
 stade_cuda_file(in_path::String, out_path::String; precision::Union{Nothing, Type{<:AbstractFloat}} = nothing, reduction_threshold::Int = cgen_reduction_threshold_default(), warp_atomics::Bool = true, warp_runs::Bool = true,
-                sync_free_reduce::Bool = true, reduce_block::Bool = true, hoist_atomics::Bool = true, gather_stencil::Union{Bool,Integer} = true, shared_private::Union{Bool,Integer} = true, coarsen::Integer = 1, coarsen_min::Integer = 256, coarsen_fill::Integer = 65536, coarsen_occ::Real = 0.6, inbounds::Bool = true, dead_scalars::Bool = true, merge_accum::Bool = true, split_reduce::Integer = 16, split_fallback::Integer = 8, split_min_inner::Integer = 256, split_max_out::Integer = 32768, split_gather::Integer = 4, contraction::Integer = 256, reuse_stored::Integer = 1, dead_stack::Integer = 2, fresh_gradient::Bool = false, fresh_check::Bool = false, split_coalesce::Bool = true, cublas::Int = 67108864, skip_empty::Bool = true, row_block::Integer = 256, col_block::Integer = 256, serial_loops::Bool = true, glue_kernels::Bool = true) =
-    stade_gpu_file(in_path, out_path, cgen_backend_cuda(); precision, reduction_threshold, warp_atomics, warp_runs, sync_free_reduce, reduce_block, hoist_atomics, shared_private, gather_stencil, coarsen, coarsen_min, coarsen_fill, coarsen_occ, inbounds, dead_scalars, merge_accum, split_reduce, split_fallback, split_min_inner, split_max_out, split_gather, contraction, reuse_stored, dead_stack, fresh_gradient, fresh_check, split_coalesce, cublas, skip_empty, row_block, col_block, serial_loops, glue_kernels)
+                sync_free_reduce::Bool = true, reduce_block::Bool = true, hoist_atomics::Bool = true, gather_stencil::Union{Bool,Integer} = true, shared_private::Union{Bool,Integer} = true, coarsen::Integer = 1, coarsen_min::Integer = 256, coarsen_fill::Integer = 65536, coarsen_occ::Real = 0.6, inbounds::Bool = true, dead_scalars::Bool = true, merge_accum::Bool = true, split_reduce::Integer = 16, split_fallback::Integer = 8, split_min_inner::Integer = 256, split_max_out::Integer = 32768, split_gather::Integer = 4, contraction::Integer = 256, reuse_stored::Integer = 1, dead_stack::Integer = 2, fresh_gradient::Bool = false, fresh_check::Bool = false, split_coalesce::Bool = true, cublas::Int = 67108864, keep_forward::Bool = cgen_keep_forward(), cublas_batched::Bool = cgen_cublas_batched(), skip_empty::Bool = true, row_block::Integer = 256, col_block::Integer = 256, serial_loops::Bool = true, glue_kernels::Bool = true) =
+    stade_gpu_file(in_path, out_path, cgen_backend_cuda(); precision, reduction_threshold, warp_atomics, warp_runs, sync_free_reduce, reduce_block, hoist_atomics, shared_private, gather_stencil, coarsen, coarsen_min, coarsen_fill, coarsen_occ, inbounds, dead_scalars, merge_accum, split_reduce, split_fallback, split_min_inner, split_max_out, split_gather, contraction, reuse_stored, dead_stack, fresh_gradient, fresh_check, split_coalesce, cublas, keep_forward, cublas_batched, skip_empty, row_block, col_block, serial_loops, glue_kernels)
 stade_amdgpu_file(in_path::String, out_path::String; precision::Union{Nothing, Type{<:AbstractFloat}} = nothing, reduction_threshold::Int = cgen_reduction_threshold_default(), inbounds::Bool = true, dead_scalars::Bool = true) =
     stade_gpu_file(in_path, out_path, cgen_backend_amdgpu(); precision, reduction_threshold, inbounds, dead_scalars)
 stade_metal_file(in_path::String, out_path::String; precision::Union{Nothing, Type{<:AbstractFloat}} = nothing, reduction_threshold::Int = cgen_reduction_threshold_default(), inbounds::Bool = true, dead_scalars::Bool = true) =
@@ -22607,7 +22607,7 @@ function stade_validate_gpu_file(in_path::String, out_path::String, backend;
                                   keep_push_pop::Bool = false, fuse_ii_loops::Bool = false,
                                   mode::Symbol = :adjoint,
                                   reduction_threshold::Int = cgen_reduction_threshold_default(),
-                                  warp_atomics::Bool = true, warp_runs::Bool = true, sync_free_reduce::Bool = true, reduce_block::Bool = true, hoist_atomics::Bool = true, gather_stencil::Union{Bool,Integer} = true, shared_private::Union{Bool,Integer} = true, coarsen::Integer = 1, coarsen_min::Integer = 256, coarsen_fill::Integer = 65536, coarsen_occ::Real = 0.6, inbounds::Bool = true, dead_scalars::Bool = true, merge_accum::Bool = true, split_reduce::Integer = 16, split_fallback::Integer = 8, split_min_inner::Integer = 256, split_max_out::Integer = 32768, split_gather::Integer = 4, contraction::Integer = 256, reuse_stored::Integer = 1, dead_stack::Integer = 2, fresh_gradient::Bool = false, fresh_check::Bool = false, split_coalesce::Bool = true, cublas::Int = 67108864, skip_empty::Bool = true, row_block::Integer = 256, col_block::Integer = 256, serial_loops::Bool = true, glue_kernels::Bool = true)
+                                  warp_atomics::Bool = true, warp_runs::Bool = true, sync_free_reduce::Bool = true, reduce_block::Bool = true, hoist_atomics::Bool = true, gather_stencil::Union{Bool,Integer} = true, shared_private::Union{Bool,Integer} = true, coarsen::Integer = 1, coarsen_min::Integer = 256, coarsen_fill::Integer = 65536, coarsen_occ::Real = 0.6, inbounds::Bool = true, dead_scalars::Bool = true, merge_accum::Bool = true, split_reduce::Integer = 16, split_fallback::Integer = 8, split_min_inner::Integer = 256, split_max_out::Integer = 32768, split_gather::Integer = 4, contraction::Integer = 256, reuse_stored::Integer = 1, dead_stack::Integer = 2, fresh_gradient::Bool = false, fresh_check::Bool = false, split_coalesce::Bool = true, cublas::Int = 67108864, keep_forward::Bool = cgen_keep_forward(), cublas_batched::Bool = cgen_cublas_batched(), skip_empty::Bool = true, row_block::Integer = 256, col_block::Integer = 256, serial_loops::Bool = true, glue_kernels::Bool = true)
     keep_push_pop &&
         error("stade_validate_gpu_file: keep_push_pop=true has no GPU target -- :stack mode's push!/pop! is inherently host-only")
     mode in (:adjoint, :hvp) ||
@@ -22621,13 +22621,13 @@ function stade_validate_gpu_file(in_path::String, out_path::String, backend;
 
     gen_out = mode == :hvp ? agen_hvp_unrolled(primal_expr; keep_push_pop = false, fuse_ii_loops = fuse_ii_loops) :
                              agen_adjoint_unrolled(primal_expr; keep_push_pop = false, fuse_ii_loops = fuse_ii_loops)
-    gpu_init = stade_gpu(gen_out.initstacks, backend; warp_atomics = warp_atomics, warp_runs = warp_runs, sync_free_reduce = sync_free_reduce, reduce_block = reduce_block, hoist_atomics = hoist_atomics, shared_private = shared_private, gather_stencil = gather_stencil, coarsen = coarsen, coarsen_min = coarsen_min, coarsen_fill = coarsen_fill, coarsen_occ = coarsen_occ, inbounds = inbounds, dead_scalars = dead_scalars, merge_accum = merge_accum, split_reduce = split_reduce, split_fallback = split_fallback, split_min_inner = split_min_inner, split_max_out = split_max_out, split_gather, contraction = contraction, reuse_stored = reuse_stored, dead_stack = dead_stack, fresh_gradient = fresh_gradient, fresh_check, split_coalesce, cublas, skip_empty = skip_empty, row_block = row_block, col_block = col_block, serial_loops = serial_loops, glue_kernels = glue_kernels)
+    gpu_init = stade_gpu(gen_out.initstacks, backend; warp_atomics = warp_atomics, warp_runs = warp_runs, sync_free_reduce = sync_free_reduce, reduce_block = reduce_block, hoist_atomics = hoist_atomics, shared_private = shared_private, gather_stencil = gather_stencil, coarsen = coarsen, coarsen_min = coarsen_min, coarsen_fill = coarsen_fill, coarsen_occ = coarsen_occ, inbounds = inbounds, dead_scalars = dead_scalars, merge_accum = merge_accum, split_reduce = split_reduce, split_fallback = split_fallback, split_min_inner = split_min_inner, split_max_out = split_max_out, split_gather, contraction = contraction, reuse_stored = reuse_stored, dead_stack = dead_stack, fresh_gradient = fresh_gradient, fresh_check, split_coalesce, cublas, keep_forward, cublas_batched, skip_empty = skip_empty, row_block = row_block, col_block = col_block, serial_loops = serial_loops, glue_kernels = glue_kernels)
     # reduction_threshold reaches the GPU parity oracle. Without it the choice had
     # no test that ran on a device: validate_corpus is CPU and
     # validate_offload counts loops. That is how a `dot` call no cuBLAS on
     # this cluster can execute, and a whole-array lowering of a partial
     # range, both survived in emitted code.
-    gpu_gen  = stade_gpu(mode == :hvp ? gen_out.hvp : gen_out.adjoint, backend; reduction_threshold = reduction_threshold, warp_atomics = warp_atomics, warp_runs = warp_runs, sync_free_reduce = sync_free_reduce, reduce_block = reduce_block, hoist_atomics = hoist_atomics, shared_private = shared_private, gather_stencil = gather_stencil, coarsen = coarsen, coarsen_min = coarsen_min, coarsen_fill = coarsen_fill, coarsen_occ = coarsen_occ, inbounds = inbounds, dead_scalars = dead_scalars, merge_accum = merge_accum, split_reduce = split_reduce, split_fallback = split_fallback, split_min_inner = split_min_inner, split_max_out = split_max_out, split_gather, contraction = contraction, reuse_stored = reuse_stored, dead_stack = dead_stack, fresh_gradient = fresh_gradient, fresh_check, split_coalesce, cublas, skip_empty = skip_empty, row_block = row_block, col_block = col_block, serial_loops = serial_loops, glue_kernels = glue_kernels, init_hosts = Dict{Symbol,Expr}(gpu_init.host.args[1].args[1] => gpu_init.host))
+    gpu_gen  = stade_gpu(mode == :hvp ? gen_out.hvp : gen_out.adjoint, backend; reduction_threshold = reduction_threshold, warp_atomics = warp_atomics, warp_runs = warp_runs, sync_free_reduce = sync_free_reduce, reduce_block = reduce_block, hoist_atomics = hoist_atomics, shared_private = shared_private, gather_stencil = gather_stencil, coarsen = coarsen, coarsen_min = coarsen_min, coarsen_fill = coarsen_fill, coarsen_occ = coarsen_occ, inbounds = inbounds, dead_scalars = dead_scalars, merge_accum = merge_accum, split_reduce = split_reduce, split_fallback = split_fallback, split_min_inner = split_min_inner, split_max_out = split_max_out, split_gather, contraction = contraction, reuse_stored = reuse_stored, dead_stack = dead_stack, fresh_gradient = fresh_gradient, fresh_check, split_coalesce, cublas, keep_forward, cublas_batched, skip_empty = skip_empty, row_block = row_block, col_block = col_block, serial_loops = serial_loops, glue_kernels = glue_kernels, init_hosts = Dict{Symbol,Expr}(gpu_init.host.args[1].args[1] => gpu_init.host))
     gpu_init = merge(gpu_init, (host = cgen_shrink_stacks(gpu_init.host, gpu_gen.dead_stacks, gpu_gen.compact_stacks),))
     stack_arg_names = Symbol[a for a in gen_out.initstacks.args[1].args[2:end]]
     seeds = [val_random_values_like(kernel, baseline.values) for _ in 1:trials]

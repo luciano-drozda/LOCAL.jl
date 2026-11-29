@@ -106,6 +106,21 @@ function kb_unit_checks()
     check(33 * 33 * 8 < mid < 3 * 33 * 33 * 8, "the test sizes put the threshold $mid between the work of one head and of all heads")
     m = kb_run(c, mid)
     check(kb_nbat(m) >= 2 && con_relerr(m, d) <= 1e-12, "a threshold between one head and all heads: $(kb_nbat(m)) batched calls")
+    # the keywords of stade_gpu give the same plans as the variables, and a keyword wins over a variable
+    kwrun(; batched, keep) = withenv("STADE_CUBLAS_BATCHED" => nothing, "STADE_KEEP_FORWARD" => nothing) do
+        cub_run(c.src, c.entry, c.args, 1; extra = (cublas_batched = batched, keep_forward = keep))
+    end
+    kb_ = kwrun(batched = true, keep = false); kk = kwrun(batched = true, keep = true); kf_only = kwrun(batched = false, keep = true)
+    check(kb_text(kb_) == kb_text(b) && kb_nbat(kb_) == nb, "keyword cublas_batched = true (no variable): the plan of STADE_CUBLAS_BATCHED=1")
+    check(kb_text(kk) == kb_text(k) && kb_nbat(kk) == kb_nbat(k), "keywords cublas_batched and keep_forward (no variable): the plan of both variables")
+    kfv = kb_run(c, 1; batched = false, keep = true)
+    check(kb_text(kf_only) == kb_text(kfv), "keyword keep_forward = true (no variable): the plan of STADE_KEEP_FORWARD=1")
+    off = withenv("STADE_CUBLAS_BATCHED" => "1", "STADE_KEEP_FORWARD" => "1") do
+        cub_run(c.src, c.entry, c.args, 1; extra = (cublas_batched = false, keep_forward = false))
+    end
+    check(kb_text(off) == kb_text(d), "keywords false win over both variables set to 1: the default plan")
+    plan_cuda = STADE.stade_cuda(Meta.parse(c.src); warp_atomics = false, shared_private = false, split_reduce = 0, contraction = 1, cublas = 1, cublas_batched = true, keep_forward = true)
+    check(STADE.io_expr_to_source(plan_cuda.host) == kb_text(k), "stade_cuda passes both keywords on")
     # other sizes: the head width, the head count and the length of the sequence
     for (tt, nh, dh) in ((33, 3, 8), (17, 4, 5), (40, 2, 16))
         c2 = kb_case(2; tt, nh, dh)
@@ -127,7 +142,12 @@ function validate_cublas_batched(; phases = (:units, :sabotage), slice = 1:typem
         check(ok, msg) = (println(rpad(ok ? "ok" : "FAIL", 6), msg); ok || (bad += 1))
         text = read(joinpath(abspath(joinpath(@__DIR__, "..")), "src", "STADE.jl"), String)
         cases = [
-            ("the batched plan runs without its variable", "return cgen_cublas_batched() ? cgen_cublas_batched_plan(d, scratch, minwork; beta) : nothing", "return cgen_cublas_batched_plan(d, scratch, minwork; beta)"),
+            ("the batched plan runs without its variable", "return batched ? cgen_cublas_batched_plan(d, scratch, minwork; beta) : nothing", "return cgen_cublas_batched_plan(d, scratch, minwork; beta)"),
+            ("stade_gpu does not pass cublas_batched on", "cublas = Int(cublas), keep_forward, cublas_batched))", "cublas = Int(cublas), keep_forward))"),
+            ("stade_gpu does not pass keep_forward on", "cublas = Int(cublas), keep_forward, cublas_batched))", "cublas = Int(cublas), cublas_batched))"),
+            ("the adjoint stage ignores cublas_batched", "cgen_cublas_forward_plan(fst.desc, fst.scratch[1], minwork; batched)", "cgen_cublas_forward_plan(fst.desc, fst.scratch[1], minwork)"),
+            ("the forward plan ignores cublas_batched", "cgen_cublas_forward_plan(d, sc, cublas; beta = 0.0, batched = cublas_batched)", "cgen_cublas_forward_plan(d, sc, cublas; beta = 0.0)"),
+            ("stade_cuda does not pass the keywords on", "keep_forward, cublas_batched, skip_empty, row_block, col_block, serial_loops, glue_kernels)\nstade_amdgpu(", "skip_empty, row_block, col_block, serial_loops, glue_kernels)\nstade_amdgpu("),
             ("the stride between two matrices of the second operand is zero", "ob = cgen_cublas_operand_batched(d.B.arr, fb.off, K, N, fb.co[1], fb.co[2], fb.co[3], nb)", "ob = cgen_cublas_operand_batched(d.B.arr, fb.off, K, N, fb.co[1], fb.co[2], 0, nb)"),
             ("the stride between two matrices of the output is zero", "oc = swap ? cgen_cublas_operand_batched(scratch, fc.off, N, M, fc.co[2], fc.co[1], fc.co[3], nb; len = lenC) :", "oc = swap ? cgen_cublas_operand_batched(scratch, fc.off, N, M, fc.co[2], fc.co[1], 0, nb; len = lenC) :"),
             ("the head column of a product over the whole width is not mapped to its head", "idxB = headcol ? subcv(d.B.idx) : d.B.idx", "idxB = d.B.idx"),
