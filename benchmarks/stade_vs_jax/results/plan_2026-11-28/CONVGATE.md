@@ -38,9 +38,35 @@ For each source, the forward plan was generated with the gather off and on (`sta
 - The gather is faster in all 7 timed runs: 10 to 21 % less time. The timer is the host time of one call with a device synchronization. It includes the launch of every kernel of the function, so the gain on the twin itself is larger than shown here.
 - The two weight layouts that are not linear in k keep the table and the old weight index. They are 10 and 12 % faster. The other 5 sources are 12 to 21 % faster. The difference is small and the sizes differ, so I do not draw a conclusion from it. The ablation in `CONVV1.md` is the better evidence that the weight index and the table each give part of the gain.
 
+## 4. GPU gate on the adjoint programs (job `conv-gate-2`, Slurm 2103284)
+
+Driver: `convgate_src/gate_adj.jl`. Result: `CONVGATE_ADJ_result.json`. STADE source: the `src/STADE.jl` of commit fd19911, which has the default off. The driver passes `conv_gather` as a keyword, so the default does not matter.
+
+For each of the 7 sources, the driver generated the adjoint (`stade_adjoint`, `keep_push_pop = false`, `fuse_ii_loops = true`) and its `initstacks` function. It built the GPU plan with `conv_gather = false` and `conv_gather = true`. It seeded the final output with random numbers, and it ran both plans on the V100 at two small sizes with odd numbers. It also ran the CPU adjoint at those sizes. It then compared the gradient of every array argument and the primal output.
+
+- The plan with the gather reads tables in all 7 sources. The plan without it reads no table in any source.
+- Largest relative error against the CPU, with the gather on: 2.3e-13 (3 x 3, two layers, 33 pixels, 5 + 20 + 24 channels). With the gather off, the largest is 1.7e-13 (same source). The next largest values are 1.8e-13 (7 x 7, gather on) and 2.0e-13 (7 x 7, gather off).
+- Gather on against gather off: 1.3e-13 at most. The adjoint accumulates in atomic adds, so two runs can differ in the last digits. I did not run the same plan twice to measure that noise alone. The error against the CPU is of the same size with and without the gather, so I attribute the difference to the order of the atomic adds. I did not prove it.
+- Every run changed elements: the smallest count of nonzero gradient elements is 383.
+- The timed run (median of 15 rounds of 10 calls) shows that the gather changes the adjoint of the whole program little:
+
+| source | size | gather off (us) | gather on (us) | on / off |
+|---|---|---:|---:|---:|
+| 3 x 3, two layers | 64x3x32x32 | 434 | 418 | 0.96 |
+| 3 x 3, two segments | 64x16x16x16 | 353 | 344 | 0.97 |
+| 3 x 3, weights [oc][ky][kx][ci] | 64x32x32 | 278 | 269 | 0.97 |
+| 3 x 3, weights [oc][ci][kx][ky] | 64x32x32 | 274 | 268 | 0.97 |
+| 5 x 5 | 64x16x32 | 348 | 333 | 0.96 |
+| 7 x 7, two segments | 32x16x16x32 | 407 | 407 | 1.00 |
+| 3 x 3, stride 2 | 32x32x32 | 106 | 107 | 1.01 |
+
+The gain is 0 to 4 %, and one source (stride 2, the smallest) is 1 % slower. The adjoint program holds the backward products too, and the gather changes only the forward twin. A 1 % difference at 100 us is inside the noise of the timer, so I do not claim a slowdown. The unet2 adjoint measured 4 to 10 % faster in `CONVGATHER.md`.
+
+Result: the adjoint gate passes. Condition 3 of the recommendation (no convolution slower) holds for the forward plans. For the adjoint, the gain is small and one case is 1 % slower, inside the noise.
+
 ## Limits
 
-- Forward plans only. The adjoint program of unet2 holds the same forward twins and was measured in `CONVGATHER.md`. I did not run the adjoint program of the other 6 sources on the GPU.
+- Sections 1 to 3 cover forward plans only. Section 4 adds the adjoint programs of the same 7 sources.
 - One GPU. The timed sizes are small (50 to 320 us per call), so launch overhead is part of the number.
 - The `if`-based padding style is not a twin at all (the body of the loop must be scalar statements), so the gather does not meet it.
 - Corpus: see section 1.
@@ -48,3 +74,10 @@ For each source, the forward plan was generated with the gather off and on (`sta
 ## Recommendation
 
 The three conditions are met: other shapes are tested (and one wrong statement is corrected), the GPU parity holds on 7 shapes with odd sizes, and no timed convolution is slower. The remaining risk is a shape that none of these tests has, and the gather falls back to the old twin for every shape that its recognizer does not accept. I recommend to make `conv_gather` the default, with `conv_gather = false` as the rollback (like `serial_loops`). This changes the generated code of every convolution, so it needs your decision.
+
+## Decision (2026-11-29)
+
+The owner asked for one small GPU job on the adjoint programs and said to flip the default if it passes. It passed (section 4). STADE v0.7.0 turns `conv_gather` on by default.
+- Rollback: `conv_gather = false`, or the variable `STADE_CONV_GATHER=0`. Both give the plans of v0.6.65.
+- Float32 keeps the old code (`conv_gather && p === Float64`).
+- The corpus has no convolution twin (section 1), so the default change leaves every corpus plan unchanged. The check is in the commit message of v0.7.0.

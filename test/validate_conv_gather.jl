@@ -1,6 +1,6 @@
 include(joinpath(@__DIR__, "sabotage_run.jl"))
 # ==================== validate_conv_gather.jl =====================
-# Checks the opt-in route STADE_CONV_GATHER=1 / the stade_gpu keyword `conv_gather` (v0.6.65): the forward twin of a convolution reads the weights with a linear index and the
+# Checks the route of the stade_gpu keyword `conv_gather` (v0.6.65; on by default from v0.7.0, STADE_CONV_GATHER=0 turns it off): the forward twin of a convolution reads the weights with a linear index and the
 # input through a table of window offsets that each block builds in shared memory (see cgen_gather_prepare in src/STADE.jl).
 #
 #   julia validate_conv_gather.jl           units, end to end, sabotage
@@ -12,8 +12,8 @@ include(joinpath(@__DIR__, "sabotage_run.jl"))
 #     the A rewrite; the emitted size of shared memory grows by one table per segment (9 offsets x the tile width x 8 bytes) and the tile counts do not change;
 #   - end to end on the CPU shim: with the gather on, every twin of the plan (the 64 x 64 tile, the tiles of 16 and 32 rows or columns, the tile of 32 x 32) reads a table, the outputs
 #     agree with the twins without it (to 1e-12) and with the plain kernel, the shim reports no conflict and the outputs are not all zero;
-#   - the keyword: false with the variable on is the default plan; true with the variable off is the gather plan; the default plan is the same text as the keyword false; with precision
-#     Float32 the gather is off (the tables are Float64 integers: a Float32 cannot hold an index of 2^24 or more).
+#   - the keyword and the default (v0.7.0): with the variable unset or 1 the default plan is the keyword true plan; with the variable 0 it is the keyword false plan; the keyword wins over the
+#     variable both ways; the keyword false plan reads no table; with precision Float32 the gather is off (the tables are Float64 integers: a Float32 cannot hold an index of 2^24 or more).
 #   - other shapes of convolution (v0.6.65, second pass): a window of 5 x 5, a window of 7 x 7 over two segments (its tables do not fit with the 64-column tile: the table is dropped for
 #     that tile, the weight index stays, and no emitted kernel asks for more than 48 KB of shared memory), and a strided convolution without padding.
 # SABOTAGE edits of the generator, each of which one check must catch. Three guards have no entry because the code cannot reach them: the test that the channel stride is the window size
@@ -252,8 +252,10 @@ function cg_end_checks()
         pd = txt(plan()); pf = txt(plan(conv_gather = false)); pt = txt(plan(conv_gather = true))
         ENV["STADE_CONV_GATHER"] = "1"
         pe = txt(plan()); pv = txt(plan(conv_gather = false)); p32 = txt(plan(conv_gather = true, precision = Float32))
-        check(pd == pf && pd == pv, "keyword false is the default plan, with the variable off or on")
-        check(pt == pe && pt != pd && occursin("unsafe_trunc", pt) && !occursin("unsafe_trunc", pd), "keyword true is the plan of the variable on, and it reads tables")
+        delete!(ENV, "STADE_CONV_GATHER")
+        pu = txt(plan()); pw = txt(plan(conv_gather = false))
+        check(pd == pf && pd == pv && pd == pw, "keyword false is the plan of the variable 0, with the variable 0, 1 or unset")
+        check(pt == pe && pt == pu && pt != pd && occursin("unsafe_trunc", pt) && !occursin("unsafe_trunc", pd), "the default (variable unset) and the variable 1 are the keyword true plan, and it reads tables")
         check(!occursin("unsafe_trunc", p32), "with precision Float32 the gather stays off")
         ENV["STADE_CONV_GATHER"] = "0"
         pc = STADE.stade_cuda(Meta.parse(S.fwd); warp_atomics = false, shared_private = false, split_reduce = 0, contraction = 1, inbounds = true, conv_gather = true)
@@ -302,6 +304,8 @@ function validate_conv_gather(; phases = (:units, :end, :sabotage), slice = 1:ty
             ("stade_cuda does not pass the keyword on", "keep_forward, cublas_batched, conv_gather, skip_empty, row_block, col_block, serial_loops, glue_kernels)\nstade_amdgpu(", "keep_forward, cublas_batched, skip_empty, row_block, col_block, serial_loops, glue_kernels)\nstade_amdgpu("),
             ("the decode atoms are not recorded", "decs === nothing || push!(decs, (hi = loops[j].hi", "decs === nothing || false && push!(decs, (hi = loops[j].hi"),
             ("the 48 KB limit of the tables is not enforced", "> 49152) && (gb = nothing; gtab = 0)", "> 49152000) && (gb = nothing; gtab = 0)"),
+            ("the default of the gather is off", "get(ENV, \"STADE_CONV_GATHER\", \"1\") != \"0\"", "get(ENV, \"STADE_CONV_GATHER\", \"0\") == \"1\""),
+            ("the variable 0 does not turn the gather off", "get(ENV, \"STADE_CONV_GATHER\", \"1\") != \"0\"", "get(ENV, \"STADE_CONV_GATHER\", \"1\") != \"zz\""),
             ("the tables are used without a barrier", "        push!(body, call(:sync_threads))\n    end\n    # the variables derived from the column", "    end\n    # the variables derived from the column"),
         ]
         mktempdir() do tmp

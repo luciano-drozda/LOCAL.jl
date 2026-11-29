@@ -15420,7 +15420,7 @@ function cgen_contraction_tiles(d, cmin::Int; area::Int = 4096)
 end
 
 # ---- the table-driven gather of a convolution twin ----------------------------------------------------------------------------------------------------
-# Opt-in (stade_gpu keyword `conv_gather`, default from the variable STADE_CONV_GATHER=1). The twin of a convolution decodes the flat index k of the inner sum (channel,
+# On by default from v0.7.0 (stade_gpu keyword `conv_gather`; the variable STADE_CONV_GATHER=0 and the keyword `conv_gather = false` give the code of v0.6.65). The twin of a convolution decodes the flat index k of the inner sum (channel,
 # window row, window column) for every element it loads, and clamps the window position again for every channel. With the gather on, two things change, for each operand
 # whose index has the shape below, and the twin keeps the plain text for the others:
 #   - the weight index (A), a sum of the decode atoms with the strides of the nest as coefficients, becomes `rest + (k - 1)` plus a constant: the weights are stored in the order of k
@@ -15428,7 +15428,7 @@ end
 #     block computes R + C once, for every window offset and every column of its tile, into shared memory (as Float64: the shared array has one type). A load then reads
 #     `C * div(k - 1, T) + table[mod(k - 1, T) * TN + column]`.
 # Measured on layers 7 and 9 of unet2 (V100): 1.36 to 1.55 times faster than the twin without it (results/plan_2026-11-28/CONVV1.md).
-cgen_conv_gather() = get(ENV, "STADE_CONV_GATHER", "0") == "1"
+cgen_conv_gather() = get(ENV, "STADE_CONV_GATHER", "1") != "0"
 
 # `e` with each exact occurrence of an atom replaced by its symbol
 function cgen_gather_atoms(e, atoms, syms)
