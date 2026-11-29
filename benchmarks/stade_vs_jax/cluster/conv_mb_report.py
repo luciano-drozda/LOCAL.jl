@@ -34,13 +34,14 @@ def chain_name(k):  # "m16_t" -> "twin_m16", "t" -> "twin_t"
 
 out = []
 out.append("## Gate: the forced chain twin against Step 1 (same kernel, same layer)\n")
-out.append("| size | layer | chain kernel | Step 1 (us) | forced (us) | forced / Step 1 |\n|---|---:|---|---:|---:|---:|")
+out.append("| size | layer | chain kernel | Step 1 (us) | forced (us) | forced / Step 1 | forced, L2 flushed (us) | flushed / Step 1 |\n|---|---:|---|---:|---:|---:|---:|---:|")
 for (c, L), r in sorted(rows.items()):
     s = step1.get((c, L))
     if not s: continue
     f = med(r, chain_name(s[0]))
     if f is None: continue
-    out.append(f"| c{c} | {L} | {s[0]} | {s[1]:.1f} | {f:.1f} | {f / s[1]:.2f} |")
+    cold = r.get("cold_us", {}).get(chain_name(s[0]))
+    out.append(f"| c{c} | {L} | {s[0]} | {s[1]:.1f} | {f:.1f} | {f / s[1]:.2f} | " + (f"{cold:.1f} | {cold / s[1]:.2f} |" if cold else "- | - |"))
 
 out.append("\n## Per layer (us, median of 5 rounds of 20 launches)\n")
 out.append("| size | layer | GFLOP | Step 1 chain | JAX | best forced | best twin | gemm alone | unfold | im2col total | im2col / best forced | im2col / JAX |\n|---|---:|---:|---|---:|---:|---|---:|---:|---:|---:|---:|")
@@ -75,6 +76,16 @@ for c, t in sorted(tot.items()):
     ch = t["step1"] + o[0]; jx = t["jax"] + o[1]
     cf = t["chainf"] + o[0]
     out.append(f"| c{c} | {ch:.0f} | {jx:.0f} | {cf:.0f} | {t['best'] + o[0]:.0f} | {t['im'] + o[0]:.0f} | {t['chainbest'] + o[0]:.0f} | {(t['chainbest'] + o[0]) / cf:.2f} | {(t['im'] + o[0]) / cf:.2f} |")
+
+out.append("\n## The same tile engine on a dense product of the same shape (no gather), us\n")
+out.append("The dense kernel has the same loops without the window gather: C(P x M) = U(P x K) * W(K x M). Tiles with 64 rows need M of 64 or more. cuBLAS is one strided-batched call.\n")
+out.append("| size | layer | M | P | K | tile | convolution twin | dense twin | convolution / dense | dense TFLOP/s | cuBLAS TFLOP/s |\n|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|")
+for (c, L), r in sorted(rows.items()):
+    gb = med(r, "gemm_batched") or med(r, "gemm_full")
+    for t in ("n16", "n32", "t"):
+        a, d = med(r, "twin_" + t), med(r, "dense_" + t)
+        if a and d:
+            out.append(f"| c{c} | {L} | {r['M']} | {r['P']} | {r['K']} | {t} | {a:.0f} | {d:.0f} | {a / d:.2f} | {r['gflop'] / d * 1e3:.2f} | " + (f"{r['gflop'] / gb * 1e3:.2f} |" if gb else "- |"))
 
 out.append("\n## Errors against the plain kernel (largest relative error of any variant) and failed variants\n")
 bad = []
