@@ -16,7 +16,7 @@ mkdir -p "$W/standin/all"
 for f in "$W"/gen/all/*.jl; do python3 "$HERE/cpu_standin.py" "$f" "$W/standin/all/$(basename "$f")"; done
 [ -x "$W/home/stade_fw_venv/bin/python" ] || python3 -m venv --system-site-packages "$W/home/stade_fw_venv"
 SZ=$(python3 -c "import sys; sys.path.insert(0,'$PKG/gpu'); from specs import SZ; print(SZ['$K'][0])")
-printf 'stade\tC\t%s\t%s\tprof_primal,prof_adjoint,ncu_adjoint,ncu_adjoint@cuda_kernel_@9\njax\tJ\t%s\t%s\tprof_primal,prof_adjoint\n' "$K" "$SZ" "$K" "$SZ" > "$W/plan.tsv"
+printf 'stade\tC\t%s\t%s\tprof_primal,prof_adjoint,ncu_adjoint,ncu_adjoint@cuda_kernel_@9,ncu_adjoint@cuda_kernel_@10\njax\tJ\t%s\t%s\tprof_primal,prof_adjoint\n' "$K" "$SZ" "$K" "$SZ" > "$W/plan.tsv"
 run_job() {   # name, environment assignments...
   local n=$1; shift
   python3 "$PKG/cluster/build_job.py" "$W/$n" --stade-dir "$W/standin" --roles "$W/gen" --plan-file "$W/plan.tsv" > "$W/$n.build.log" 2>&1
@@ -46,8 +46,9 @@ python3 - "$W/ncu_args.txt" <<'PY'
 import sys
 L = open(sys.argv[1]).read().splitlines()
 v9 = [l for l in L if "--replay-mode application" in l]; v1 = [l for l in L if "--replay-mode kernel" in l]
-ok = len(L) == 2 and len(v9) == 1 and len(v1) == 1 and "--metrics gpu__time_duration.sum,dram__bytes_read.sum" in v9[0] and "launch__grid_size" in v9[0] and "--section" not in v9[0] and "--kernel-name regex:cuda_kernel_ " in v9[0]
-print(("ok  " if ok else "BAD ") + "ncu variants: %d calls, application %d, kernel %d" % (len(L), len(v9), len(v1)))
+m9 = [l for l in v9 if "--metrics" in l]; s10 = [l for l in v9 if "--section LaunchStats --section Occupancy" in l]
+ok = len(L) == 3 and len(v9) == 2 and len(v1) == 1 and len(m9) == 1 and len(s10) == 1 and "--metrics gpu__time_duration.sum,dram__bytes_read.sum" in m9[0] and "launch__grid_size" in m9[0] and "--section" not in m9[0] and "--kernel-name regex:cuda_kernel_ " in m9[0] and "--metrics" not in s10[0]
+print(("ok  " if ok else "BAD ") + "ncu variants: %d calls, application %d (metrics %d, sections %d), kernel %d" % (len(L), len(v9), len(m9), len(s10), len(v1)))
 sys.exit(0 if ok else 1)
 PY
 python3 - "$W/main/result.json" "$PKG" <<'PY'

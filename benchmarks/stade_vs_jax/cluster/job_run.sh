@@ -57,7 +57,7 @@ while IFS=$'\t' read -r fw cfg k sz phases; do
                 env STADE_PHASE="$ph" STADE_SIZE="$sz" BENCH_CONFIG="$cfg" "$JULIA_BIN" --startup-file=no --project="$JPROJ" "$BUNDLE/stade/${k}_${cfg}.jl";;
       ncu_*)  # the phase can carry a kernel-name regex and a variant: ncu_adjoint@REGEX@N (no comma and no space in the regex). Variants (tools of PROF10):
               # 1 kernel replay, one-pass metrics  2 kernel replay, sections  3 as 2 with JULIA_CUDA_MEMORY_POOL=none  4 application replay, sections
-              # 5 range replay, sections  6 as 2 with the default cache and clock control of ncu  7 as 2 and stop after the first profiled launch (NCU_LAUNCH_COUNT=1)  9 application replay, short metric list
+              # 5 range replay, sections  6 as 2 with the default cache and clock control of ncu  7 as 2 and stop after the first profiled launch (NCU_LAUNCH_COUNT=1)  9 application replay, short metric list  10 application replay, sections LaunchStats and Occupancy only (registers, shared memory, block limits)
               pb=${ph%%@*}; NE=""; JE=""; rest=${ph#"$pb"}
               if [ -n "$rest" ]; then IFS=@ read -r _ rx vr <<< "$rest"; [ -n "$rx" ] && NE="NCU_KERNEL_REGEX=$rx"; else vr=1; fi
               SEC="SpeedOfLight,MemoryWorkloadAnalysis,Occupancy,WarpStateStats,LaunchStats,ComputeWorkloadAnalysis"
@@ -71,6 +71,7 @@ while IFS=$'\t' read -r fw cfg k sz phases; do
                 6) NE="$NE NCU_SECTIONS=$SEC NCU_CC=--cache-control=all";;
                 7) NE="$NE NCU_SECTIONS=$SEC NCU_LAUNCH_COUNT=1";;
                 9) NE="$NE NCU_REPLAY=application NCU_METRICS=$M9";;
+                10) NE="$NE NCU_REPLAY=application NCU_SECTIONS=LaunchStats,Occupancy";;
               esac
               run_one stade "$cfg" "$k" "$sz" "$ph" "${STADE_RUN_TMO:-1800}" env $NE $PROF ncu \
                 env STADE_PHASE="prof_${pb#ncu_}" STADE_SIZE="$sz" BENCH_CONFIG="$cfg" $JE "$JULIA_BIN" --startup-file=no --project="$JPROJ" "$BUNDLE/stade/${k}_${cfg}.jl";;
