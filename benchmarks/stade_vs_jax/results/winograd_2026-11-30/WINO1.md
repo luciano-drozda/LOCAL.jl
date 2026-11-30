@@ -42,3 +42,31 @@ I did not write the full network ("unetwinograd"). The single layer shows no gai
 Open options, each a decision for the owner and not tested:
 1. A batched Float32 cuBLAS product for the 16 products of the Winograd form. The existing batched path is Float64 only and tied to the attention head layout.
 2. A library call for the convolution (the im2col route was closed by the owner earlier).
+
+## 5. Profile and cuBLAS test (jobs WINO2 and WINO3, added later the same day)
+
+Job WINO2 (Slurm 2105674, nsys, `WINO2_nsys_result.json`) profiled the Winograd and direct layers in STADE config S and JAX at n128_c32 and n32_c128. Job WINO3 (Slurm 2105680, `WINO3_cublas_result.json`) ran the Winograd layer in config U. Config U is config S with the `cublas` threshold of `stade_gpu` set to 1, so that every contraction can go to cuBLAS (`STADE_CUBLAS=1` in the kit, opt-in). STADE is not changed. Both jobs ran from a tree with uncommitted changes.
+
+Section 3 said that I did not profile the Winograd runs. This is now measured. The count of 64 gemm calls in section 3 came from the generated code. Each call has a run-time guard on the size (M x N x K at least the threshold, 2^26 by default).
+
+GPU time per call (nsys, 3 calls) and wall time per call (time phase), adjoint, in ms:
+
+| Layer | Config | Kernel launches | GPU time | Wall time |
+|---|---|---:|---:|---:|
+| n128_c32 | direct, S | 4 | 0.665 | 0.627 |
+| n128_c32 | Winograd, S (default threshold) | 69 | 1.244 | 1.242 |
+| n128_c32 | Winograd, U (cuBLAS) | 101 | 0.794 | 1.702 |
+| n128_c32 | JAX | 9 | 0.152 | 0.256 |
+| n32_c128 | direct, S | 4 | 0.396 | 0.414 |
+| n32_c128 | Winograd, S (default threshold) | 37 | 1.909 | 1.805 |
+| n32_c128 | Winograd, U (cuBLAS) | 69 | 1.874 | 2.106 |
+| n32_c128 | JAX | 12 | 0.130 | 0.240 |
+
+What the numbers show:
+
+- With the default threshold, no cuBLAS call runs. The 16 products of each stage stay in the contraction kernels of STADE. At n32_c128 one adjoint product kernel takes about 105 us for 8.4 MFLOP, which is about 80 GFLOP/s. The Winograd adjoint launches 37 to 69 kernels, not 552 (the 552 was the count in the generated code, with all branches).
+- With config U at n128_c32, 48 cuBLAS calls run (16 each for the forward product and the two adjoint products), with 16 extra cuBLAS split-K reduction kernels. The GPU time falls from 1.24 to 0.79 ms. This is still above the direct form (0.67 ms) and 5.2 times the JAX GPU time. The wall time (1.70 ms) is 0.9 ms above the GPU time. I think the cost is on the host (about 100 launches and one array allocation in the generated code for each cuBLAS call), but I did not measure the host side.
+- With config U at n32_c128, only the 16 forward products go to cuBLAS (0.11 ms). The 32 adjoint products stay in STADE kernels (about 105 us each) and the GPU time does not change (1.87 ms). I did not find why these adjoint products do not reach cuBLAS at this size and do reach it at n128_c32.
+- The JAX adjoint at both sizes is one Winograd cuDNN kernel type plus a few small kernels (0.13 to 0.15 ms).
+
+Conclusion: the decision of section 4 stands, with a better cause. The Winograd form in STADE is slower than the direct form because its 16 small products run at low efficiency in the STADE kernels, and when cuBLAS runs them the GPU time is still not below the direct form and the wall time is higher. A batched Float32 product would remove the number of launches and the split-K kernels. I do not know whether it would bring the Winograd form below the direct form, so I cannot recommend it from these data.

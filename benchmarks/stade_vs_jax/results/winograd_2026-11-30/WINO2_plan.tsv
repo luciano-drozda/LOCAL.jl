@@ -1,0 +1,6 @@
+stade	S	conv3x3w	bench_n128_c32	prof_primal,prof_adjoint
+stade	S	conv3x3w	bench_n32_c128	prof_primal,prof_adjoint
+stade	S	conv3x3	bench_n128_c32	prof_primal,prof_adjoint
+stade	S	conv3x3	bench_n32_c128	prof_primal,prof_adjoint
+jax	J32	conv3x3	bench_n128_c32	prof_primal,prof_adjoint
+jax	J32	conv3x3	bench_n32_c128	prof_primal,prof_adjoint
