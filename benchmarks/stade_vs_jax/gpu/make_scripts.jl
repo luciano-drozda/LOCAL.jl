@@ -25,6 +25,8 @@ function gen_files(k, fuse, gendir)
     # only STADE v0.6.39 and later has the keyword
     haskey(ENV, "STADE_WARPRUNS") && (kg = merge(kg, (warp_runs = ENV["STADE_WARPRUNS"] == "1",)))
     PREC_NAME == "Float32" && (kg = merge(kg, (precision = Float32,)))
+    # opt-in: the size (M*N*K) from which a contraction goes to cuBLAS (STADE default 2^26)
+    haskey(ENV, "STADE_CUBLAS") && (kg = merge(kg, (cublas = parse(Int, ENV["STADE_CUBLAS"]),)))
     STADE.stade_cuda_file(b, c; kg...)
     return b, c
 end
