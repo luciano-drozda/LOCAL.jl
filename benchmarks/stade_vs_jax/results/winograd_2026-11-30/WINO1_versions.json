@@ -1,0 +1,14 @@
+{
+ "stade_commit": "596469e443a7e58d83956b453f0dee264470c5bb",
+ "stade_dirty": true,
+ "kit_hash": "03a8f0318aec6d6f",
+ "built_utc": "2026-11-30T18:35:44Z",
+ "phases": [
+  "time"
+ ],
+ "kernels": [
+  "conv3x3",
+  "conv3x3w"
+ ],
+ "limit_min": 90
+}

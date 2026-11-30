@@ -1,0 +1,12 @@
+stade	S	conv3x3	-	time
+stade	T	conv3x3	-	time
+stade	S	conv3x3w	-	time
+stade	T	conv3x3w	-	time
+jax	J32	conv3x3	bench_n256_c16	time
+jax	J32	conv3x3	bench_n128_c32	time
+jax	J32	conv3x3	bench_n64_c64	time
+jax	J32	conv3x3	bench_n32_c128	time
+jax	J32	conv3x3w	bench_n256_c16	time
+jax	J32	conv3x3w	bench_n128_c32	time
+jax	J32	conv3x3w	bench_n64_c64	time
+jax	J32	conv3x3w	bench_n32_c128	time
