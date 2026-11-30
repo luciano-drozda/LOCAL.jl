@@ -1,0 +1,14 @@
+stade	A	transformer_block	-	mem_primal,mem_adjoint
+stade	C	transformer_block	-	mem_primal,mem_adjoint
+stade	L	transformer_block	-	mem_primal,mem_adjoint
+stade	K	transformer_block	-	mem_primal,mem_adjoint
+stade	W	transformer_block	-	mem_adjoint
+stade	A	unet2	-	mem_primal,mem_adjoint
+stade	C	unet2	-	mem_primal,mem_adjoint
+stade	L	unet2	-	mem_primal,mem_adjoint
+stade	K	unet2	-	mem_primal,mem_adjoint
+stade	W	unet2	-	mem_adjoint
+stade	A	mpnn_gather	-	mem_primal,mem_adjoint
+stade	C	mpnn_gather	-	mem_primal,mem_adjoint
+stade	L	mpnn_gather	-	mem_primal,mem_adjoint
+stade	K	mpnn_gather	-	mem_primal,mem_adjoint

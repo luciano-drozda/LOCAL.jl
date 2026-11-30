@@ -1,5 +1,7 @@
 # Job MEMV3: STADE memory on the current code, and the JAX time phase again (2026-11-29)
 
+> **Correction of 2026-11-30 (exact reading).** The STADE exact readings of transformer_block and unet2 in this file count the sum of the allocations of a call, not the live peak. See `../zfill_2026-11-29/LIVE.md`. The readings of the 11 other kernels do not change.
+
 Job MEMV3 (Slurm 2103412, krakengpu1, V100-PCIE-16GB, 61 min) ran 91 runs. 90 runs ended correctly. One JAX run failed (section 3).
 STADE commit 23ad55d (v0.7.6, STADE.jl unchanged since v0.7.0), kit hash 0e8309828023bf36, JAX 0.12.0.
 

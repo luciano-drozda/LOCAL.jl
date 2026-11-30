@@ -1,5 +1,7 @@
 # The zeroing of cotangents for all kernels, and the memory without dead adjoint arguments (2026-11-29)
 
+> **Correction of 2026-11-30.** The five cases above 1.005 in section 2 (transformer_block, unet2 c16 and c32) come from the count of the exact reading, not from a use of memory. The cause is found. See `LIVE.md`. With both corrections no case of the adjoint is above 1.005.
+
 This report covers steps 1 and 2 of the recommendation that follows `ZFILL.md`. Step 3 (a change of the STADE code generator) is a decision for the owner. I did not change STADE.
 
 Data: job STADE12 (Slurm 2103448, krakengpu1, V100-PCIE-16GB, 6002 s, 83 runs, STADE commit 3118f48, clean tree) and job STADE12B (Slurm 2103482, 2392 s, 20 runs, STADE commit 3fb294a, clean tree). STADE12B repeats the time runs of five kernels after I fixed a defect in `tools/patch_nozero.py` (section 4). `tools/merge_stade_runs.py` merges the two results. All tables come from `cluster/zfill_report.py` and are in `STADE12_tables.md`. JAX times are the ones of job MEMV3. JAX memory is from MEMV2_A and MEMV2_B.
@@ -70,7 +72,7 @@ Exact peak memory of the adjoint. "Fair" is config D plus the dead arrays that J
 | Cases with a gap above 1.005, footprint | 14 | 5 |
 | Cases with a gap above 1.005, peak | 9 | 2 |
 
-The five cases that stay above 1.005 (footprint) are transformer_block in three sizes (1.15 to 1.19) and unet2 c16_n256 (1.04) and c32_n128 (1.02). The two cases for the peak are transformer_block d1024_T1024 (1.11) and d2048_T1024 (1.14). In these two kernels the dead arrays are small (`y` and `bf2`, `outp`). The cause of their excess is still not examined.
+The five cases that stay above 1.005 (footprint) are transformer_block in three sizes (1.15 to 1.19) and unet2 c16_n256 (1.04) and c32_n128 (1.02). The two cases for the peak are transformer_block d1024_T1024 (1.11) and d2048_T1024 (1.14). In these two kernels the dead arrays are small (`y` and `bf2`, `outp`). The cause of their excess is found in `LIVE.md`.
 
 The measured values agree with the arithmetic of `ZFILL.md` section 3. Example: heat3d_step 1e6 has a footprint gap of 1.29 in config A and 0.97 in D fair, as predicted. The arithmetic predicted a geometric mean of 0.71 to 0.57 for 8 kernels. The measured mean for all 14 kernels is 0.75 to 0.66.
 

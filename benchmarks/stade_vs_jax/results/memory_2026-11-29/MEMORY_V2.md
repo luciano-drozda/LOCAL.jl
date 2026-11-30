@@ -1,5 +1,7 @@
 # Memory of STADE and JAX on the V100: corrected protocol and new results (2026-11-29)
 
+> **Correction of 2026-11-30 (exact reading).** The exact reading of STADE added the sum of all allocations of one call. The generated code frees its temporary arrays at once, so the sum overstates the peak (up to 28 % in transformer_block and unet2). With the live peak the STADE adjoint is at or below the JAX footprint in transformer_block (0.91 to 1.00) and unet2 (0.71 to 0.84). The transformer_block primal is 0.90 to 1.06. See `../zfill_2026-11-29/LIVE.md`. The gaps for transformer_block and unet2 in this file are replaced by these values.
+
 Author: Claude. Owner: Luciano Drozda. Data: two jobs on krakengpu1 (Tesla V100-PCIE-16GB), 276 runs, all with exit 0. Result files: `MEMV2_A_result.json` (Slurm 2103407, 8.2 min) and `MEMV2_B_result.json` (Slurm 2103409, 28.3 min). Tables: `MEMV2_tables.md`, made by `cluster/mem_report2.py`. Kit commits: 2bf74c8 (JAX script), 8142772 (check G6), 8a3ddb1 and the commit after it (report script).
 
 ## 1. Summary

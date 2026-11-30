@@ -36,12 +36,14 @@ def load(path, fws=("stade",)):
 
 
 live = load(args_of("--live")[0]); old = load(args_of("--stade-mem")[0]); s12 = load(args_of("--stade12")[0])
-jx = {}
+jx, unread = {}, {}
 for p in args_of("--jax-mem"):
     for r in json.load(open(p))["runs"]:
         x = r.get("result")
         if r["fw"] == "jax" and x and x.get("ok") is not False and r["config"] == "J":
             jx[(r["kernel"], r["size"], r["phase"])] = x
+            if x.get("unread_names") is not None:
+                unread[r["kernel"]] = set(x["unread_names"])
 kernels = sorted({k for (k, _, _) in live})
 L = []; P = L.append
 P("# Job LIVE1: the live peak of the temporary arrays\n")
@@ -125,6 +127,32 @@ for (k, c, ph), d in old.items():
 more = lambda v: sum(1 for x in v if x > 1.005)
 P(f"{len(G['fo'])} cases. Geometric mean of the gap to the JAX footprint: old {f(gm(G['fo']))}, live {f(gm(G['fl']))}. To the JAX peak: old {f(gm(G['po']))}, live {f(gm(G['pl']))}.\n")
 P(f"Cases above 1.005: footprint old {more(G['fo'])}, live {more(G['fl'])}. Peak old {more(G['po'])}, live {more(G['pl'])}.\n")
+
+# 5. both corrections together: config D with the dead arguments that JAX holds added back (fair, STADE12), minus the difference of cumulative and live peak
+P("## 5. Both corrections: dead arguments left off (config D, fair) and the live peak\n")
+P("Arithmetic on two measured readings: D fair (job STADE12) minus (cumulative - live peak) (this job). The two corrections touch different arrays.\n")
+H = defaultdict(list); rows5 = []
+for (k, c, ph), d in s12.items():
+    if c != "D" or ph != "mem_adjoint":
+        continue
+    for s_, x in sorted(d.items()):
+        m = jx.get((k, s_, "mem_adjoint")); dg = jx.get((k, s_, "diag_adjoint"))
+        if not (m and dg and x.get("peak_exact_adjoint_mb")):
+            continue
+        an = dg["analysis"]; foot = (dg["mem_stage"]["inputs"]["peak_bytes_in_use"] + an["output_size_in_bytes"] + an["temp_size_in_bytes"]) / MB
+        deadmb = x.get("dead_args_mb") or {}
+        fair = x["peak_exact_adjoint_mb"] + sum(v for n, v in deadmb.items() if n not in unread.get(k, set()))
+        l = live.get((k, "L", "mem_adjoint"), {}).get(s_)
+        gain = (l["alloc_adjoint_call_mb"] - l["live_peak_adjoint_call_mb"]) if l and l.get("live_peak_adjoint_call_mb") is not None else 0.0
+        both = fair - gain; pk = m["peak_mb"]
+        rows5.append((k, s_, fair, gain, both, foot, pk))
+        H["ff"].append(fair / foot); H["bf"].append(both / foot); H["fp"].append(fair / pk); H["bp"].append(both / pk)
+P("| kernel | size | D fair | cumulative - live | D fair and live | JAX footprint | JAX peak | gap / foot | gap / peak |\n|---|---|---:|---:|---:|---:|---:|---:|---:|")
+for k, s_, fair, gain, both, foot, pk in sorted(rows5):
+    P(f"| {k} | {s_} | {fair:.1f} | {gain:.1f} | {both:.1f} | {foot:.1f} | {pk:.1f} | {both / foot:.2f} | {both / pk:.2f} |")
+P(f"\n{len(rows5)} cases. Geometric mean of the gap to the JAX footprint: D fair {f(gm(H['ff']))}, with the live peak {f(gm(H['bf']))}. To the JAX peak: {f(gm(H['fp']))} and {f(gm(H['bp']))}.\n")
+P(f"Cases above 1.005: footprint D fair {more(H['ff'])}, with the live peak {more(H['bf'])}. Peak {more(H['fp'])} and {more(H['bp'])}. Cases above 1.005 (footprint) that remain: " +
+  (", ".join(f"{k} {s_} ({both / foot:.2f})" for k, s_, fair, gain, both, foot, pk in sorted(rows5) if both / foot > 1.005) or "none") + ".\n")
 text = "\n".join(L) + "\n"
 out = (args_of("--out") or [None])[0]
 if out:
