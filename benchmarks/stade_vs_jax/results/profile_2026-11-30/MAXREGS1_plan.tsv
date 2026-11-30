@@ -1,0 +1,9 @@
+stade	A	transformer_block	-	time
+stade	R64	transformer_block	-	time
+stade	R80	transformer_block	-	time
+stade	R96	transformer_block	-	time
+stade	A	transformer_block	bench_d1024_T1024	prof_adjoint
+stade	R64	transformer_block	bench_d1024_T1024	prof_adjoint
+stade	R80	transformer_block	bench_d1024_T1024	prof_adjoint
+stade	R96	transformer_block	bench_d1024_T1024	prof_adjoint
+stade	R64	transformer_block	bench_d1024_T1024	ncu_adjoint@cuda_kernel_transformer_block_b_6_t_@10,ncu_adjoint@cuda_kernel_transformer_block_b_4_t_@10

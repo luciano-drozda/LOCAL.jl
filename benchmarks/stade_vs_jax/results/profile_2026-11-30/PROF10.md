@@ -100,7 +100,7 @@ The cause is an algorithm difference: JAX uses a library with a Winograd path fo
 
 1. Option 1 of `../zfill_2026-11-29/STADE12.md` (the generator does not zero an output-only cotangent). My recommendation is unchanged: do not approve it now.
 2. mlp3: more parallelism for the layer kernel at n of 2048 and below (section 3). This changes the block mapping of the generator. It is the only change here that I can link to a measured cause for a gap above 1.3.
-3. transformer_block: the occupancy limit is measured (section 8): the registers. Whether a lower register count makes the kernels faster is not tested.
+3. transformer_block: the occupancy limit is measured (section 8): the registers. A hand test with a register cap (section 9) shows that more occupancy does not make the kernels faster. I do not recommend a generator change that only lowers the register count.
 4. unet2 Float32: library convolution (section 5).
 
 ## 8. Update: registers and shared memory of the attention kernels (job NCU5)
@@ -135,10 +135,39 @@ What the numbers show:
 
 ### What this does not show
 
-- I did not test that a lower register count makes a kernel faster. A tiled contraction kernel with 16 accumulators for each thread can run well at 12.5 to 25 % occupancy (the cuBLAS kernels have the same pattern). The DRAM throughput of 23 to 59 % (section 4) is also consistent with a kernel that waits on its tile loads. I did not measure the stall reasons.
+- Section 9 tests a register cap. It makes the kernels slower, so the occupancy is not the limit.
+- (Written before section 9.) I did not test that a lower register count makes a kernel faster. A tiled contraction kernel with 16 accumulators for each thread can run well at 12.5 to 25 % occupancy (the cuBLAS kernels have the same pattern). The DRAM throughput of 23 to 59 % (section 4) is also consistent with a kernel that waits on its tile loads. I did not measure the stall reasons.
 - I did not measure the register use of the kernels of other benchmarks.
 
 ### Consequences for the transformer gap
 
 - The best opt-in configuration already closes this gap. Config Q (config A with keep-forward and the batched cuBLAS products, STADE_CUBLAS_BATCHED=1) gives an adjoint of 17.85 ms against 17.44 ms for JAX at d1024_T1024, which is a ratio of 1.02 (`../plan_2026-11-28/BATCH1.md`). Config A has a ratio of 1.10 or higher at the same size (config M 1.10, config C 1.27). So the kernels of this section matter for configs A and C only. In config Q the batched cuBLAS calls replace most of them. I did not profile config Q.
 - A change of the generator that cuts the register use of the contraction kernel (for example a smaller thread tile, or a register cap at the launch) is the direct test of the occupancy. It changes the generator, so it is a decision for the owner. A cheaper first test needs no change to STADE: edit one generated kernel by hand (a register cap in its `@cuda` launch) and time it with the same runner. I did not do this.
+
+## 9. Test: a register cap on the contraction kernels (job MAXREGS1)
+
+Question: does a higher occupancy make the transformer contraction kernels faster? I changed no code of STADE. I took the generated script of config A (the one of NCU3 to NCU5) and added `maxregs = CAP` to the `@cuda` launch of every kernel with a 16 x 16 thread block (40 launches, the tiled contraction kernels). The tool is `tools/make_maxregs_variants.py`. The math of the kernels is the same. Only the compiler limit on registers for each thread changes.
+
+Job MAXREGS1 (Slurm 2105689, 1260 s, V100-PCIE-16GB, krakengpu1). Files: `MAXREGS1_result.json`, `MAXREGS1_plan.tsv`, `MAXREGS1_versions.json`. The job ran from a tree with uncommitted changes. Configs: A (the control, unchanged script), R64, R80 and R96 (caps of 64, 80 and 96 registers).
+
+Median time (ms, 30 runs of the time phase) and sum of the kernel times of the nsys run (d1024_T1024, per adjoint call):
+
+| Config | Adjoint d512_T512 | Adjoint d1024_T1024 | Adjoint d2048_T1024 | Primal d1024_T1024 | STADE kernels at d1024 (nsys) | `b_6_t_` at d1024 (nsys) |
+|---|---:|---:|---:|---:|---:|---:|
+| A (control) | 3.469 | 20.868 | 61.536 | 6.263 | 7.40 | 0.721 |
+| R96 | 3.529 | 20.794 | 61.778 | 6.209 | 7.36 | 0.659 |
+| R80 | 3.612 | 23.084 | 65.137 | 6.965 | 9.54 | 1.422 |
+| R64 | 4.220 | 29.240 | 79.022 | 8.970 | 15.48 | 2.021 |
+
+Checks:
+
+- The sum of the gradient of every size agrees with the control to 1e-15 (relative) or better. The gradient check against the CPU at the size tiny gives 1.95e-14 for all four configs. Every config changed the same number of elements as the control.
+- The ncu run of R64 (kernels `b_6_t_` and `b_4_t_`) shows 64 registers for each thread, a block limit of 4 by registers, 50 % theoretical occupancy and 40 % and 49 % achieved occupancy. The cap works. `b_6_t_` went from 12.5 % to 40 % achieved occupancy and became 2.8 times slower.
+
+What the numbers show:
+
+- A higher occupancy made the kernels slower, not faster. At 64 registers the adjoint at d1024_T1024 takes 1.40 times the control time. At 80 registers it takes 1.11 times. The sum of the STADE kernel times doubles at 64 registers (7.40 to 15.48 ms).
+- At 96 registers (2 blocks in place of 1 for the two kernels with 134 and 136 registers) the kernel `b_6_t_` is 9 % faster (0.659 against 0.721 ms). The adjoint time at d1024_T1024 does not change (20.794 against 20.868 ms, within the spread between runs that I did not measure).
+- I think the slowdown comes from register spills to local memory, because the kernels need about 100 registers for the 16 accumulators and the prefetched tile values. I did not measure the local memory use. I did not test another cause.
+
+Conclusion: the low occupancy of the contraction kernels is a result of their register use, but it is not what limits their speed. The cap does not close the gap to JAX (control 20.87 ms, JAX 16.7 ms in the time_v3 report). A generator change that only lowers the register count (a cap, or less prefetch) does not have support in these data. A different kernel design (for example one with fewer accumulators for each thread and a larger share of the work in shared memory) is not tested here. What limits these kernels remains not measured: I measured neither the stall reasons nor the local memory.
