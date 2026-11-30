@@ -23,7 +23,7 @@ The benchmark has run on a V100 (krakengpu1) since 2026-11-26. The newest full t
 
 ## Known limits (2026-11-30)
 
-STADE is not at JAX speed everywhere. This is the state of the measurements. Sources: `results/memory_2026-11-29/time_v3/REPORT.md`, `results/zfill_2026-11-29/` and `results/profile_2026-11-30/PROF10.md`.
+STADE is not at JAX speed everywhere. This is the state of the measurements. Sources: `results/memory_2026-11-29/time_v3/REPORT.md`, `results/zfill_2026-11-29/`, `results/profile_2026-11-30/PROF10.md` and `results/winograd_2026-11-30/WINO1.md`.
 
 | Quantity | State |
 |---|---|
@@ -36,6 +36,7 @@ Three gaps stay open. Each has a measured cause. None has a fix in STADE.
 1. mlp3 adjoint. Gap 1.05, 1.34 and 1.08 (config A) and 1.20, 1.58 and 1.49 (config C) at n = 1024, 2048 and 5120. The layer kernel launches n/32 blocks, so it fills 0.1, 0.2 and 0.5 waves of the SMs. A fix changes the block mapping of the generator.
 2. transformer_block adjoint. The matrix products take the same time as in JAX. The elementwise kernels of the attention take 5.6 ms against 2.4 ms. They run at 23 to 59 % of the DRAM peak with 12 to 25 % occupancy. What limits the occupancy is not measured.
 3. unet2 Float32 adjoint. 3.8 to 4.1 times the JAX time. JAX calls cuDNN. STADE runs 50 generated kernels. A fix is a library convolution.
+   A Winograd form of the 3x3 convolution (`kernels/nn/conv3x3w.jl`) was tried and does not close this gap. For one layer, the STADE adjoint is 1.3 to 4.4 times slower than the direct form and 4.9 to 7.5 times slower than JAX (`results/winograd_2026-11-30/WINO1.md`). Do not try it again without a batched Float32 matrix product in STADE. The cause of the slowdown is not profiled.
 
 Config A is not a drop-in replacement for config C. With `primal_outputs = false`, the primal outputs keep their input values. With `fresh_gradient = true`, the caller must zero each gradient array before each adjoint call, and call the adjoint once per reset. State the config with each result.
 
