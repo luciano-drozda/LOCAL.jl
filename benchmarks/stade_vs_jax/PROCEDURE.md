@@ -65,6 +65,8 @@ The case `euler2d_step` at `16e6` can run out of memory in JAX, because the card
 
 Config `A` changes the adjoint only. The primal code of `A` and `C` is the same. Measure the primal of STADE with config `C` only.
 
+Config `A` has a different contract from config `C`. With `primal_outputs = false`, the primal outputs of the kernel keep their input values after the adjoint call. With `fresh_gradient = true`, the caller must zero each gradient array before each adjoint call and call the adjoint once per reset. The CPU adjoint does not change, so on a flagged array the CPU accumulates and the device overwrites. The runner sets every shadow buffer (the seed for a dependent, zero for the others) before each call (`gpu/runner_body.jl`).
+
 ### 1.3 What the primal and the adjoint contain
 
 The two frameworks must do the same work. The rules below define the work.
@@ -402,6 +404,7 @@ State these limits in the report.
 7. The result of one job comes from one run. The noise limit of 5 % is a working value.
 8. The STADE checkpointing option (`checkpoint = true`) is not part of this benchmark. It is off.
 9. Cases with a call time below about 100 µs (the small sizes of the stencil kernels) are dominated by launch overhead. The GPU idles between calls, and its clock can fall. The gaps of these cases show launch cost more than GPU speed. Do not read them as GPU speed.
+10. The gaps to JAX that stay open (mlp3, transformer_block and unet2 Float32 adjoint), with their measured causes, are in the section "Known limits (2026-11-30)" of `README.md`. The data are in `results/profile_2026-11-30/PROF10.md`. Config A has a different contract from config C (section 1.2). State the config with each result.
 
 ## 11. Decisions for the owner
 
