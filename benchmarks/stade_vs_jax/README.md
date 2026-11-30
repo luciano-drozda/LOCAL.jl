@@ -18,6 +18,7 @@ The benchmark has run on a V100 (krakengpu1) since 2026-11-26. The newest full t
 | `plan_2026-11-28`, `plan_2026-11-29` | Routes for the transformer adjoint and the unet2 primal (opt-in options). Float32 unet2. |
 | `memory_2026-11-29` | JAX memory without unread arrays. STADE memory on the current code. |
 | `zfill_2026-11-29` | The zeroing of cotangents (ZFILL.md, STADE12.md), the dead adjoint arguments, and the live peak of the temporary arrays (LIVE.md). |
+| `profile_2026-11-30` | Counters (ncu) and kernel tables (nsys) of the dense kernels: why mlp3, transformer_block and unet2 Float32 are slower than JAX (PROF10.md). |
 
 ## Layout
 
