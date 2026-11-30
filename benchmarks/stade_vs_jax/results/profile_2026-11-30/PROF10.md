@@ -9,7 +9,7 @@ Data: job NCU3 (Slurm 2104022, 4711 s, STADE commit fa827c0, clean tree), job NC
 | Item | Result |
 |---|---|
 | 1. mlp3 | The adjoint kernel of a layer launches only n/32 blocks. At n = 2048 that is 64 blocks for 80 SMs. The kernel reaches 56 % of the DRAM peak. At n = 5120 it fills half of the SM capacity and reaches 84 %. |
-| 1. transformer_block | The matrix products take the same time as in JAX (14.6 ms and 14.3 ms). The gap (3.5 ms) is in the elementwise kernels of the attention. The five kernels that I profiled run at 23 to 59 % of the DRAM peak with 12 to 25 % achieved occupancy. |
+| 1. transformer_block | The matrix products take the same time as in JAX (14.6 ms and 14.3 ms). The gap (3.5 ms) is in the elementwise kernels of the attention. The five kernels that I profiled run at 23 to 59 % of the DRAM peak with 12 to 25 % achieved occupancy. Correction and cause in section 8: these are tiled contraction kernels of STADE, not elementwise kernels, and the registers limit their occupancy. |
 | 1. unet2 Float32 | JAX runs cuDNN Winograd convolutions. STADE runs 50 generated kernels. The STADE adjoint takes 3.8 to 4.1 times the JAX time. I have no counters of the STADE convolution kernels. |
 | 2. Memory excess | Found before: it is a count of the benchmark, not a use of memory. See `../zfill_2026-11-29/LIVE.md`. |
 | 3. Zeroing | Documented in `../zfill_2026-11-29/STADE12.md`, in `PROCEDURE.md` (R8 to R11) and in `README.md`. It costs 1 to 37 % in four stencil kernels and nothing measurable elsewhere. |
@@ -100,5 +100,45 @@ The cause is an algorithm difference: JAX uses a library with a Winograd path fo
 
 1. Option 1 of `../zfill_2026-11-29/STADE12.md` (the generator does not zero an output-only cotangent). My recommendation is unchanged: do not approve it now.
 2. mlp3: more parallelism for the layer kernel at n of 2048 and below (section 3). This changes the block mapping of the generator. It is the only change here that I can link to a measured cause for a gap above 1.3.
-3. transformer_block: find what limits the occupancy of the attention kernels (registers or shared memory). This needs one more ncu job with the register counts. I can run it without a change to STADE.
+3. transformer_block: the occupancy limit is measured (section 8): the registers. Whether a lower register count makes the kernels faster is not tested.
 4. unet2 Float32: library convolution (section 5).
+
+## 8. Update: registers and shared memory of the attention kernels (job NCU5)
+
+Job NCU5 (Slurm 2105684, 761 s, same script and commit as NCU3 and NCU4, config A, d1024_T1024, ncu variant 10: application replay, sections LaunchStats and Occupancy). Files: `NCU5_result.json`, `NCU5_plan.tsv`, `NCU5_versions.json`. The job ran from a tree with uncommitted changes. Each kernel was profiled for 3 launches and the values are the same in all 3 (the achieved occupancy varies by 0.5 point at most). All 8 kernels of section 4 now have a table.
+
+### Correction of section 4
+
+Sections 1 and 4 call these kernels "elementwise". This is wrong for 7 of the 8. The generated code shows that they are the tiled contraction kernels of STADE (`__ct_*` variables, a tile of 64 x 64 values, 16 x 16 threads, 16 accumulators for each thread and one shared-memory array of 2080 Float64 values, which is 16 640 bytes, with the head in `blockIdx().z`). They compute the batched attention products inside STADE kernels, and not through cuBLAS. Only `b_18_s_` is a simple kernel. In section 4, "the gap is in the elementwise kernels" must read "the gap is in the kernels outside cuBLAS". These are STADE contraction kernels and one simple kernel. The numbers of section 4 are not changed.
+
+### Result
+
+| Kernel | Grid | Registers per thread | Shared memory per block (KiB) | Block limit by registers | Block limit by shared memory | Theoretical occupancy % | Achieved occupancy % |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `b_4_t_` | 4096 | 100 | 16.25 | 2 | 3 | 25.0 | 24.7 |
+| `b_6_t_` | 256 | 134 | 16.25 | 1 | 1 | 12.5 | 12.5 |
+| `b_17_t1_` | 4096 | 96 | 16.25 | 2 | 3 | 25.0 | 24.6 |
+| `b_17_t2_` | 256 | 96 | 16.25 | 2 | 3 | 25.0 | 21.3 |
+| `b_17_f_t_` | 256 | 136 | 16.25 | 1 | 1 | 12.5 | 12.5 |
+| `b_18_s_` | 1024 | 32 | 0.00 | 4 | 32 | 100.0 | 90.3 |
+| `b_19_t1_` | 256 | 126 | 16.25 | 2 | 3 | 25.0 | 22.4 |
+| `b_19_f_t_` | 4096 | 100 | 16.25 | 2 | 3 | 25.0 | 24.7 |
+
+All the contraction kernels use 256 threads in a block, which is 8 warps.
+
+What the numbers show:
+
+- The registers set the occupancy of the 7 contraction kernels. They use 96 to 136 registers for each thread. The SM has 65 536 registers, so it holds 1 block (134 and 136 registers) or 2 blocks (96 to 126 registers). This gives 8 or 16 active warps of 64, which is 12.5 % or 25 % theoretical occupancy. The achieved occupancy is equal to or near the theoretical value (12.5 to 24.7 %). So the occupancy is limited by the registers only, not by the size of the grid.
+- The shared memory is not the binding limit. One block uses 16.25 KiB. With the 64 KiB configuration the shared memory would allow 3 blocks. For the two kernels that use 134 and 136 registers, the driver chose the 32 KiB configuration and the shared-memory limit is also 1 block. I think the driver chose it because the registers already limit the SM to 1 block. I did not test this.
+- The two kernels with the highest register count (`b_6_t_` and `b_17_f_t_`) are also the two slowest of section 4 (728 and 678 us), and they have the lowest occupancy (12.5 %). The other three kernels of section 4 have 25 % occupancy and take 544 to 647 us. This is a correlation across 5 kernels.
+- `b_18_s_` (32 registers, no shared memory) has 100 % theoretical and 90 % achieved occupancy. It is not limited by registers.
+
+### What this does not show
+
+- I did not test that a lower register count makes a kernel faster. A tiled contraction kernel with 16 accumulators for each thread can run well at 12.5 to 25 % occupancy (the cuBLAS kernels have the same pattern). The DRAM throughput of 23 to 59 % (section 4) is also consistent with a kernel that waits on its tile loads. I did not measure the stall reasons.
+- I did not measure the register use of the kernels of other benchmarks.
+
+### Consequences for the transformer gap
+
+- The best opt-in configuration already closes this gap. Config Q (config A with keep-forward and the batched cuBLAS products, STADE_CUBLAS_BATCHED=1) gives an adjoint of 17.85 ms against 17.44 ms for JAX at d1024_T1024, which is a ratio of 1.02 (`../plan_2026-11-28/BATCH1.md`). Config A has a ratio of 1.10 or higher at the same size (config M 1.10, config C 1.27). So the kernels of this section matter for configs A and C only. In config Q the batched cuBLAS calls replace most of them. I did not profile config Q.
+- A change of the generator that cuts the register use of the contraction kernel (for example a smaller thread tile, or a register cap at the launch) is the direct test of the occupancy. It changes the generator, so it is a decision for the owner. A cheaper first test needs no change to STADE: edit one generated kernel by hand (a register cap in its `@cuda` launch) and time it with the same runner. I did not do this.
