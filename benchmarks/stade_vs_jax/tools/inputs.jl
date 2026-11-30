@@ -12,6 +12,9 @@ bench_kernel_path(name) = begin
     error("no kernel file for $name")
 end
 
+# arrays that a kernel fills as scratch (a different algorithm needs them, the JAX function has none): the parity check seeds them with zero
+bench_scratch(name) = name == "conv3x3w" ? Symbol[:uu, :vv, :mm] : Symbol[]
+
 bi_rng(name, size) = MersenneTwister(hash((name, size)) % typemax(Int32))
 bi_u(rng, n, lo, hi) = lo .+ (hi - lo) .* rand(rng, n)
 bi_w(rng, nin, nout) = randn(rng, nin * nout) ./ sqrt(nin)   # input-major weight matrix
@@ -33,6 +36,10 @@ function bench_sizes(name)
         t["tiny"] = (n = 4, npairs = 2); t["bench_1e5"] = (n = 46, npairs = 2); t["bench_1e6"] = (n = 100, npairs = 2)
     elseif name in ("conv_b1", "conv_b4", "conv_b8", "conv_b4i", "conv_b8i")
         t["tiny"] = (n = 6, cin = 3, cout = 8); t["small"] = (n = 9, cin = 4, cout = 8)
+        t["bench_n256_c16"] = (n = 256, cin = 16, cout = 16); t["bench_n128_c32"] = (n = 128, cin = 32, cout = 32)
+        t["bench_n64_c64"] = (n = 64, cin = 64, cout = 64); t["bench_n32_c128"] = (n = 32, cin = 128, cout = 128)
+    elseif name in ("conv3x3", "conv3x3w")   # one 3x3 layer, direct and Winograd form; the sizes are the layers of unet2 at 256, 128, 64 and 32 pixels (the image side n is even)
+        t["tiny"] = (n = 6, cin = 3, cout = 8); t["small"] = (n = 10, cin = 4, cout = 8)
         t["bench_n256_c16"] = (n = 256, cin = 16, cout = 16); t["bench_n128_c32"] = (n = 128, cin = 32, cout = 32)
         t["bench_n64_c64"] = (n = 64, cin = 64, cout = 64); t["bench_n32_c128"] = (n = 32, cin = 128, cout = 128)
     elseif name == "unet2"
@@ -141,6 +148,12 @@ function bench_inputs(name, size)
     end
     if name in ("conv_b1", "conv_b4", "conv_b8", "conv_b4i", "conv_b8i")
         return Pair{Symbol,Any}[:img => randn(rng, sz.cin * sz.n^2), :w => randn(rng, sz.cout * sz.cin * 9) ./ sqrt(9 * sz.cin), :bs => randn(rng, sz.cout), :out => zeros(sz.cout * sz.n^2), :n => sz.n, :cin => sz.cin, :cout => sz.cout]
+    end
+    if name in ("conv3x3", "conv3x3w")
+        n, cin, cout = sz.n, sz.cin, sz.cout; tt = (n ÷ 2)^2
+        base = Pair{Symbol,Any}[:x => randn(rng, cin * n^2), :wt => randn(rng, cout * cin * 9) ./ sqrt(9 * cin), :bs => randn(rng, cout)]
+        scratch = name == "conv3x3w" ? Pair{Symbol,Any}[:uu => bi_z(16 * cout * cin), :vv => bi_z(16 * cin * tt), :mm => bi_z(16 * cout * tt)] : Pair{Symbol,Any}[]
+        return vcat(base, scratch, Pair{Symbol,Any}[:y => bi_z(cout * n^2), :n => n, :cin => cin, :cout => cout])
     end
     if name == "unet2"
         q, c0, c, co = sz.q, sz.c0, sz.c, sz.co

@@ -271,5 +271,17 @@ def unet2(a):
                                      da1=da1, da2=da2, fa1=fa1, fa2=fa2, outp=outp).items()}
 
 
+def conv3x3(a):
+    """One 3x3 layer with replicate padding, bias and relu. The Winograd kernel conv3x3w has the same JAX function: the extra STADE arrays (uu, vv, mm) are not read."""
+    n, cin, cout = (int(a[k]) for k in ("n", "cin", "cout"))
+    x = jnp.asarray(a["x"]).reshape(cin, n, n)
+    w = jnp.asarray(a["wt"]).reshape(cout, cin, 3, 3)
+    xp = jnp.pad(x, ((0, 0), (1, 1), (1, 1)), mode="edge")
+    y = lax.conv_general_dilated(xp[None], w, (1, 1), "VALID", dimension_numbers=("NCHW", "OIHW", "NCHW"))[0]
+    y = jax.nn.relu(y + jnp.asarray(a["bs"])[:, None, None])
+    return {"y": y.reshape(-1)}
+
+
 FUNCS = {f.__name__: f for f in (heat3d_step, heat3d_multi, heat1d_multi, wave2d_step, burgers2d_step, swe2d_step, euler2d_step,
-                                 ufv_scatter_step, ufv_gather_step, mlp3, mlp3_push, mpnn_gather, transformer_block, unet2)}
+                                 ufv_scatter_step, ufv_gather_step, mlp3, mlp3_push, mpnn_gather, transformer_block, unet2, conv3x3)}
+FUNCS["conv3x3w"] = conv3x3
