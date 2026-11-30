@@ -57,10 +57,12 @@ while IFS=$'\t' read -r fw cfg k sz phases; do
                 env STADE_PHASE="$ph" STADE_SIZE="$sz" BENCH_CONFIG="$cfg" "$JULIA_BIN" --startup-file=no --project="$JPROJ" "$BUNDLE/stade/${k}_${cfg}.jl";;
       ncu_*)  # the phase can carry a kernel-name regex and a variant: ncu_adjoint@REGEX@N (no comma and no space in the regex). Variants (tools of PROF10):
               # 1 kernel replay, one-pass metrics  2 kernel replay, sections  3 as 2 with JULIA_CUDA_MEMORY_POOL=none  4 application replay, sections
-              # 5 range replay, sections  6 as 2 with the default cache and clock control of ncu  7 as 2 and stop after the first profiled launch (NCU_LAUNCH_COUNT=1)
+              # 5 range replay, sections  6 as 2 with the default cache and clock control of ncu  7 as 2 and stop after the first profiled launch (NCU_LAUNCH_COUNT=1)  9 application replay, short metric list
               pb=${ph%%@*}; NE=""; JE=""; rest=${ph#"$pb"}
               if [ -n "$rest" ]; then IFS=@ read -r _ rx vr <<< "$rest"; [ -n "$rx" ] && NE="NCU_KERNEL_REGEX=$rx"; else vr=1; fi
               SEC="SpeedOfLight,MemoryWorkloadAnalysis,Occupancy,WarpStateStats,LaunchStats,ComputeWorkloadAnalysis"
+              # variant 9: application replay with a short list of metrics (few passes: variant 4 needed 18 passes, 874 s for one kernel of mlp3)
+              M9=gpu__time_duration.sum,dram__bytes_read.sum,dram__bytes_write.sum,dram__throughput.avg.pct_of_peak_sustained_elapsed,sm__throughput.avg.pct_of_peak_sustained_elapsed,sm__warps_active.avg.pct_of_peak_sustained_active,launch__grid_size,launch__block_size,launch__registers_per_thread,launch__waves_per_multiprocessor,smsp__inst_executed.sum,smsp__average_warp_latency_per_inst_issued.ratio,l1tex__t_sector_hit_rate.pct,lts__t_sector_hit_rate.pct
               case ${vr:-1} in
                 2) NE="$NE NCU_SECTIONS=$SEC";;
                 3) NE="$NE NCU_SECTIONS=$SEC"; JE="JULIA_CUDA_MEMORY_POOL=none";;
@@ -68,6 +70,7 @@ while IFS=$'\t' read -r fw cfg k sz phases; do
                 5) NE="$NE NCU_SECTIONS=$SEC NCU_REPLAY=range";;
                 6) NE="$NE NCU_SECTIONS=$SEC NCU_CC=--cache-control=all";;
                 7) NE="$NE NCU_SECTIONS=$SEC NCU_LAUNCH_COUNT=1";;
+                9) NE="$NE NCU_REPLAY=application NCU_METRICS=$M9";;
               esac
               run_one stade "$cfg" "$k" "$sz" "$ph" "${STADE_RUN_TMO:-1800}" env $NE $PROF ncu \
                 env STADE_PHASE="prof_${pb#ncu_}" STADE_SIZE="$sz" BENCH_CONFIG="$cfg" $JE "$JULIA_BIN" --startup-file=no --project="$JPROJ" "$BUNDLE/stade/${k}_${cfg}.jl";;

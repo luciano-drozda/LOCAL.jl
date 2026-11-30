@@ -16,7 +16,7 @@ mkdir -p "$W/standin/all"
 for f in "$W"/gen/all/*.jl; do python3 "$HERE/cpu_standin.py" "$f" "$W/standin/all/$(basename "$f")"; done
 [ -x "$W/home/stade_fw_venv/bin/python" ] || python3 -m venv --system-site-packages "$W/home/stade_fw_venv"
 SZ=$(python3 -c "import sys; sys.path.insert(0,'$PKG/gpu'); from specs import SZ; print(SZ['$K'][0])")
-printf 'stade\tC\t%s\t%s\tprof_primal,prof_adjoint,ncu_adjoint\njax\tJ\t%s\t%s\tprof_primal,prof_adjoint\n' "$K" "$SZ" "$K" "$SZ" > "$W/plan.tsv"
+printf 'stade\tC\t%s\t%s\tprof_primal,prof_adjoint,ncu_adjoint,ncu_adjoint@cuda_kernel_@9\njax\tJ\t%s\t%s\tprof_primal,prof_adjoint\n' "$K" "$SZ" "$K" "$SZ" > "$W/plan.tsv"
 run_job() {   # name, environment assignments...
   local n=$1; shift
   python3 "$PKG/cluster/build_job.py" "$W/$n" --stade-dir "$W/standin" --roles "$W/gen" --plan-file "$W/plan.tsv" > "$W/$n.build.log" 2>&1
@@ -30,8 +30,8 @@ d = json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]); want = sys.ar
 for r in d["runs"]:
     x = r["result"] or {}
     prog = x.get("prog") or {}
-    ok = r["exit"] == 0 and prog.get("phase") and x.get("kern_csv" if r["phase"] != "ncu_adjoint" else "ncu_csv")
-    if r["phase"] != "ncu_adjoint": ok = ok and x.get("api_csv") and x.get("capture") == want
+    ok = r["exit"] == 0 and prog.get("phase") and x.get("kern_csv" if not r["phase"].startswith("ncu_adjoint") else "ncu_csv")
+    if not r["phase"].startswith("ncu_adjoint"): ok = ok and x.get("api_csv") and x.get("capture") == want
     calls = [q for q in (prog.get("results") or [prog]) if q.get("prof_calls_s")]
     calls = calls[0]["prof_calls_s"] if calls else []
     ok = ok and len(calls) == 3
@@ -40,7 +40,16 @@ for r in d["runs"]:
 sys.exit(1 if bad else 0)
 PY
 }
-echo "== main job"; run_job main; check main range
+echo "== main job"; rm -f "$W/ncu_args.txt"; run_job main FAKE_NCU_ARGS="$W/ncu_args.txt"; check main range
+# variant 9 must run ncu with application replay and the metric list, and without sections; the plain phase must keep kernel replay
+python3 - "$W/ncu_args.txt" <<'PY'
+import sys
+L = open(sys.argv[1]).read().splitlines()
+v9 = [l for l in L if "--replay-mode application" in l]; v1 = [l for l in L if "--replay-mode kernel" in l]
+ok = len(L) == 2 and len(v9) == 1 and len(v1) == 1 and "--metrics gpu__time_duration.sum,dram__bytes_read.sum" in v9[0] and "launch__grid_size" in v9[0] and "--section" not in v9[0] and "--kernel-name regex:cuda_kernel_ " in v9[0]
+print(("ok  " if ok else "BAD ") + "ncu variants: %d calls, application %d, kernel %d" % (len(L), len(v9), len(v1)))
+sys.exit(0 if ok else 1)
+PY
 python3 - "$W/main/result.json" "$PKG" <<'PY'
 # the parsers of the report: a long kernel name (with commas) must not hide the next row, and the compact ncu table must give the sums
 import json, sys

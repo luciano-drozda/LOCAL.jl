@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fake ncu for the CPU test of the profile chain: writes one CSV row to the log file and runs the command.
 log=""
+[ -n "${FAKE_NCU_ARGS:-}" ] && echo "$*" >> "$FAKE_NCU_ARGS"
 while [ $# -gt 0 ]; do
   case $1 in
     --log-file) log=$2; shift 2;;
