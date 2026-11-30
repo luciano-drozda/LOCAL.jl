@@ -55,8 +55,21 @@ while IFS=$'\t' read -r fw cfg k sz phases; do
     case $ph in
       prof_*) run_one stade "$cfg" "$k" "$sz" "$ph" "${STADE_RUN_TMO:-1800}" $PROF nsys \
                 env STADE_PHASE="$ph" STADE_SIZE="$sz" BENCH_CONFIG="$cfg" "$JULIA_BIN" --startup-file=no --project="$JPROJ" "$BUNDLE/stade/${k}_${cfg}.jl";;
-      ncu_*)  run_one stade "$cfg" "$k" "$sz" "$ph" "${STADE_RUN_TMO:-1800}" $PROF ncu \
-                env STADE_PHASE="prof_${ph#ncu_}" STADE_SIZE="$sz" BENCH_CONFIG="$cfg" "$JULIA_BIN" --startup-file=no --project="$JPROJ" "$BUNDLE/stade/${k}_${cfg}.jl";;
+      ncu_*)  # the phase can carry a kernel-name regex and a variant: ncu_adjoint@REGEX@N (no comma and no space in the regex). Variants (tools of PROF10):
+              # 1 kernel replay, one-pass metrics  2 kernel replay, sections  3 as 2 with JULIA_CUDA_MEMORY_POOL=none  4 application replay, sections
+              # 5 range replay, sections  6 as 2 with the default cache and clock control of ncu
+              pb=${ph%%@*}; NE=""; JE=""; rest=${ph#"$pb"}
+              if [ -n "$rest" ]; then IFS=@ read -r _ rx vr <<< "$rest"; [ -n "$rx" ] && NE="NCU_KERNEL_REGEX=$rx"; else vr=1; fi
+              SEC="SpeedOfLight MemoryWorkloadAnalysis Occupancy WarpStateStats LaunchStats ComputeWorkloadAnalysis"
+              case ${vr:-1} in
+                2) NE="$NE NCU_SECTIONS=$SEC";;
+                3) NE="$NE NCU_SECTIONS=$SEC"; JE="JULIA_CUDA_MEMORY_POOL=none";;
+                4) NE="$NE NCU_SECTIONS=$SEC NCU_REPLAY=application";;
+                5) NE="$NE NCU_SECTIONS=$SEC NCU_REPLAY=range";;
+                6) NE="$NE NCU_SECTIONS=$SEC NCU_CC=--cache-control=all";;
+              esac
+              run_one stade "$cfg" "$k" "$sz" "$ph" "${STADE_RUN_TMO:-1800}" env $NE $PROF ncu \
+                env STADE_PHASE="prof_${pb#ncu_}" STADE_SIZE="$sz" BENCH_CONFIG="$cfg" $JE "$JULIA_BIN" --startup-file=no --project="$JPROJ" "$BUNDLE/stade/${k}_${cfg}.jl";;
       *)      XE=""; case $cfg in D) XE="STADE_SKIP_DEAD=1";; X) XE="STADE_SKIP_DEAD=1 STADE_DEAD_FORCE=u";; L|K) XE="STADE_TRACK_FREE=1";; W) XE="STADE_TRACK_FREE=2";; esac
               # D and X check the gradient at the verify size only (the time of config A is measured with config A)
               [ "$ph" = time ] && case $cfg in D|X) XE="$XE STADE_ONLY_VERIFY=1";; esac

@@ -35,7 +35,11 @@ case $MODE in
     # only the generated kernels (not the fill kernels of the reset). No --launch-count: it kills the program and loses its result (exit 9).
     LC=(); [ -n "${NCU_LAUNCH_COUNT:-}" ] && LC=(--launch-count "$NCU_LAUNCH_COUNT")
     # With many metrics, kernel replay failed on these kernels (LaunchFailed, exit 9: it saves and restores the device memory of the CUDA.jl pool). Application replay profiled only the first 1 or 2 kernels of the range. The default is now a set of metrics that fits in ONE pass (no replay, no restore) with kernel replay.
-    ncu --target-processes all --profile-from-start off --replay-mode "${NCU_REPLAY:-kernel}" --cache-control none --clock-control none --kernel-name "regex:${NCU_KERNEL_REGEX:-cuda_kernel_}" "${LC[@]}" --metrics "$M" \
+    # NCU_SECTIONS (a space list, for example "SpeedOfLight Occupancy") replaces the metrics by whole sections. NCU_LAUNCH_SKIP skips that many matching launches.
+    # NCU_CC replaces the cache and clock control flags (default: both off).
+    NA=(--metrics "$M"); if [ -n "${NCU_SECTIONS:-}" ]; then NA=(); for s in $NCU_SECTIONS; do NA+=(--section "$s"); done; fi
+    LS=(); [ -n "${NCU_LAUNCH_SKIP:-}" ] && LS=(--launch-skip "$NCU_LAUNCH_SKIP")
+    ncu --target-processes all --profile-from-start off --replay-mode "${NCU_REPLAY:-kernel}" ${NCU_CC---cache-control none --clock-control none} --kernel-name "regex:${NCU_KERNEL_REGEX:-cuda_kernel_}" "${LC[@]}" "${LS[@]}" "${NA[@]}" \
         --csv --page details --print-units base --log-file "$D/ncu.csv" "$@" > "$D/prog.out" 2> "$D/prog.err" < /dev/null
     PEC=$?
     ;;
