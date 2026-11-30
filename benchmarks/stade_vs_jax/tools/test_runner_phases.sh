@@ -12,7 +12,7 @@ echo "plain: $(run3 "$S" plain)"
 python3 - "$S" "$W/sab.jl" <<'PY'
 import sys
 s = open(sys.argv[1]).read()
-a = "    reset_p!() = (for n in DEPS; copyto!(dev[n], orig[n]); end; nothing)\n"
+a = "    reset_p!() = (for n in DEPS; n in DEAD || copyto!(dev[n], origd[n]); end; nothing)\n"
 assert s.count(a) == 1
 b = '        reset_p!(); _sync(); res["alloc_primal_call_mb"] = _alloc_mb(() -> fp(pargs...))\n'
 assert s.count(b) == 1

@@ -11,6 +11,9 @@
 # The STADE config D is a copy of the script of config A, run with STADE_SKIP_DEAD=1: the adjoint memory phase puts an empty array in place of every primal array that the
 # generated launcher never mentions, and the time phase (verify size only) compares the gradient with and without them. Config X is D with STADE_DEAD_FORCE=u:
 # a used array is forced into the set, so the check must fail. Configs Z and Y are C and A without the zeroing of the cotangent of the unread arrays (tools/patch_nozero.py).
+# The STADE configs L and K are the scripts of A and C with `CUDA.unsafe_free!` replaced by `_track_free!` (tools/patch_trackfree.py). With STADE_TRACK_FREE=1 the memory phases
+# also record the largest number of bytes that one call holds in temporary arrays at one time (live_peak_*_call_mb). Config W is L with STADE_TRACK_FREE=2: the frees are not
+# subtracted, so the result must equal the sum of all allocations of the call (control).
 # The phases diag_primal and diag_adjoint read the compiled program of JAX (reference/jax_diag.py).
 # The phases prof_primal and prof_adjoint run under nsys, the phase ncu_adjoint runs the adjoint under ncu (cluster/prof_cmd.sh).
 # Each run is one process. Each run writes OUT/NNNN/{info.txt,out.json,err.txt,gpu_before.json,gpu.json}.
@@ -54,7 +57,7 @@ while IFS=$'\t' read -r fw cfg k sz phases; do
                 env STADE_PHASE="$ph" STADE_SIZE="$sz" BENCH_CONFIG="$cfg" "$JULIA_BIN" --startup-file=no --project="$JPROJ" "$BUNDLE/stade/${k}_${cfg}.jl";;
       ncu_*)  run_one stade "$cfg" "$k" "$sz" "$ph" "${STADE_RUN_TMO:-1800}" $PROF ncu \
                 env STADE_PHASE="prof_${ph#ncu_}" STADE_SIZE="$sz" BENCH_CONFIG="$cfg" "$JULIA_BIN" --startup-file=no --project="$JPROJ" "$BUNDLE/stade/${k}_${cfg}.jl";;
-      *)      XE=""; case $cfg in D) XE="STADE_SKIP_DEAD=1";; X) XE="STADE_SKIP_DEAD=1 STADE_DEAD_FORCE=u";; esac
+      *)      XE=""; case $cfg in D) XE="STADE_SKIP_DEAD=1";; X) XE="STADE_SKIP_DEAD=1 STADE_DEAD_FORCE=u";; L|K) XE="STADE_TRACK_FREE=1";; W) XE="STADE_TRACK_FREE=2";; esac
               # D and X check the gradient at the verify size only (the time of config A is measured with config A)
               [ "$ph" = time ] && case $cfg in D|X) XE="$XE STADE_ONLY_VERIFY=1";; esac
               run_one stade "$cfg" "$k" "" "$ph" "${STADE_RUN_TMO:-1800}" \

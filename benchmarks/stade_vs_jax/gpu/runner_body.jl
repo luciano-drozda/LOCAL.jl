@@ -128,6 +128,29 @@ function _settle()
 end
 _alloc_mb(f) = ON_DEVICE ? Base.invokelatest(Core.eval(@__MODULE__, Meta.parse("f -> CUDA.@allocated f()")), f) / 1e6 : nothing
 
+# Largest number of bytes that one call holds in temporary arrays at one time (environment STADE_TRACK_FREE=1; 2 = control that does not subtract the frees).
+# CUDA.@allocated adds every allocation of the call, also the arrays that the generated code frees at once with CUDA.unsafe_free!. A patched script
+# (tools/patch_trackfree.py) calls _track_free!(x) in place of CUDA.unsafe_free!(x). The live bytes at a free are the bytes allocated since the start of the call
+# minus the bytes that earlier calls of _track_free! released. The live bytes only grow between two frees, so the largest value before a free is the peak.
+_TRK = Dict{Symbol,Int}(:a0 => 0, :freed => 0, :peak => 0, :calls => 0)
+_alloc_bytes() = Base.invokelatest(Core.eval(@__MODULE__, Meta.parse("() -> (isdefined(CUDA, :alloc_stats) ? CUDA : CUDA.CUDACore).alloc_stats.alloc_bytes")))
+function _track_free!(x)
+    if ON_DEVICE
+        _TRK[:calls] += 1
+        _TRK[:peak] = max(_TRK[:peak], _alloc_bytes() - _TRK[:a0] - _TRK[:freed])
+        get(ENV, "STADE_TRACK_FREE", "0") == "2" || (_TRK[:freed] += sizeof(x))
+        Base.invokelatest(Core.eval(@__MODULE__, Meta.parse("x -> CUDA.unsafe_free!(x)")), x)
+    end
+    return nothing
+end
+function _track_peak(f)
+    ON_DEVICE || return (nothing, 0)
+    _TRK[:a0] = _alloc_bytes(); _TRK[:freed] = 0; _TRK[:peak] = 0; _TRK[:calls] = 0
+    f(); _sync()
+    return (max(_TRK[:peak], _alloc_bytes() - _TRK[:a0] - _TRK[:freed]) / 1e6, _TRK[:calls])
+end
+const TRACK_FREE = get(ENV, "STADE_TRACK_FREE", "0") != "0"
+
 function run_size(label, verify)
     res = Dict{String,Any}("size" => label, "phase" => PHASE)
     _settle(); mem0 = ISMEM ? _used_dev() : nothing   # only the memory phases read memory
@@ -180,6 +203,11 @@ function run_size(label, verify)
         _sync(); res["mem_peak_primal_mb"] = _rd(_used_dev(), mem0)
         reset_p!(); _sync(); res["alloc_primal_call_mb"] = _alloc_mb(() -> fp(pargs...))
         res["peak_exact_primal_mb"] = _add(res["live_inputs_mb"], res["alloc_primal_call_mb"])   # arrays alive + bytes one call allocates
+        if TRACK_FREE
+            reset_p!(); _sync(); pk, nf = _track_peak(() -> fp(pargs...))
+            res["live_peak_primal_call_mb"] = pk; res["track_free_calls"] = nf
+            res["peak_live_primal_mb"] = _add(res["live_inputs_mb"], pk)
+        end
         return res
     end
 
@@ -208,6 +236,11 @@ function run_size(label, verify)
         _sync(); res["mem_peak_adjoint_mb"] = _rd(_used_dev(), mem0)
         reset_a!(); _sync(); res["alloc_adjoint_call_mb"] = _alloc_mb(() -> fb(vals...))
         res["peak_exact_adjoint_mb"] = _add(res["live_setup_mb"], res["alloc_adjoint_call_mb"])
+        if TRACK_FREE
+            reset_a!(); _sync(); pk, nf = _track_peak(() -> fb(vals...))
+            res["live_peak_adjoint_call_mb"] = pk; res["track_free_calls"] = nf
+            res["peak_live_adjoint_mb"] = _add(res["live_setup_mb"], pk)
+        end
         return res
     end
 
