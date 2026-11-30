@@ -20,6 +20,24 @@ The benchmark has run on a V100 (krakengpu1) since 2026-11-26. The newest full t
 | `zfill_2026-11-29` | The zeroing of cotangents (ZFILL.md, STADE12.md), the dead adjoint arguments, and the live peak of the temporary arrays (LIVE.md). |
 | `profile_2026-11-30` | Counters (ncu) and kernel tables (nsys) of the dense kernels: why mlp3, transformer_block and unet2 Float32 are slower than JAX (PROF10.md). |
 
+## Known limits (2026-11-30)
+
+STADE is not at JAX speed everywhere. This is the state of the measurements. Sources: `results/memory_2026-11-29/time_v3/REPORT.md`, `results/zfill_2026-11-29/` and `results/profile_2026-11-30/PROF10.md`.
+
+| Quantity | State |
+|---|---|
+| Primal runtime | Geometric mean of the gap to JAX 0.52 over 41 cases. STADE is slower in 6 cases. |
+| Adjoint runtime | Geometric mean 0.83 (config C) and 0.65 (best config) over 41 cases. STADE is slower in 18 cases (C) and in 11 cases (best). |
+| Memory | No case of the adjoint is above 1.005 of the JAX footprint, after the two corrections of `LIVE.md` and `STADE12.md`. |
+
+Three gaps stay open. Each has a measured cause. None has a fix in STADE.
+
+1. mlp3 adjoint. Gap 1.05, 1.34 and 1.08 (config A) and 1.20, 1.58 and 1.49 (config C) at n = 1024, 2048 and 5120. The layer kernel launches n/32 blocks, so it fills 0.1, 0.2 and 0.5 waves of the SMs. A fix changes the block mapping of the generator.
+2. transformer_block adjoint. The matrix products take the same time as in JAX. The elementwise kernels of the attention take 5.6 ms against 2.4 ms. They run at 23 to 59 % of the DRAM peak with 12 to 25 % occupancy. What limits the occupancy is not measured.
+3. unet2 Float32 adjoint. 3.8 to 4.1 times the JAX time. JAX calls cuDNN. STADE runs 50 generated kernels. A fix is a library convolution.
+
+Config A is not a drop-in replacement for config C. With `primal_outputs = false`, the primal outputs keep their input values. With `fresh_gradient = true`, the caller must zero each gradient array before each adjoint call, and call the adjoint once per reset. State the config with each result.
+
 ## Layout
 
 | Folder | Content |
