@@ -6,7 +6,18 @@ The full procedure is in [`PROCEDURE.md`](PROCEDURE.md). Read it first. It defin
 
 ## Status
 
-The benchmark is defined and the harness is complete. The benchmark is not launched. The changes H1 to H6 of section 5 of `PROCEDURE.md` are implemented and tested on the CPU. They have not run on a GPU. The first GPU run is the smoke job (decision D6 of `PROCEDURE.md`).
+The benchmark has run on a V100 (krakengpu1) since 2026-11-26. The newest full time table is `results/full_2026-11-28/` (read its `README.md` for the corrections of 2026-11-29). The memory protocol is `results/memory_2026-11-29/` (MEMORY_V2.md, MEMV3.md). `PROCEDURE.md` is the reference for the protocols, rules R1 to R10 and the checks.
+
+| Folder of `results/` | Content |
+|---|---|
+| `smoke_2026-11-26`, `repeat_2026-11-26` | First GPU runs and the repeat for the noise. |
+| `ablation_2026-11-26` | Which STADE option (config A) gives the gain. |
+| `full_2026-11-26`, `full_2026-11-27`, `full_2026-11-28` | Full time and memory runs against JAX. |
+| `profile_2026-11-27` | `nsys` profile of four cases. `ncu` gave no counter (see its README). |
+| `experiments_2026-11-27`, `experiments_2026-11-28`, `corpus_2026-11-27` | Atomic-add and scatter experiments. The GPU corpus. |
+| `plan_2026-11-28`, `plan_2026-11-29` | Routes for the transformer adjoint and the unet2 primal (opt-in options). Float32 unet2. |
+| `memory_2026-11-29` | JAX memory without unread arrays. STADE memory on the current code. |
+| `zfill_2026-11-29` | The zeroing of cotangents (ZFILL.md, STADE12.md), the dead adjoint arguments, and the live peak of the temporary arrays (LIVE.md). |
 
 ## Layout
 
