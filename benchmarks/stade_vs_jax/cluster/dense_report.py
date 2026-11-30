@@ -44,6 +44,10 @@ def med(rows, col):
     return statistics.median(v) if v else None
 
 
+def fm(v, nd=0, scale=1.0):
+    return "-" if v is None else f"{v / scale:.{nd}f}"
+
+
 def runs_of(path):
     return json.load(open(path))["runs"]
 
@@ -96,7 +100,7 @@ for r in ncu:
     g = lambda c: first_full(rows, c)
     mlp[(name, r["size"])] = dict(d=d, b=b)
     P(f"| {name} | {r['size']} | {d / 1e3:.1f} | {b / 1e6:.1f} | {b / d:.0f} | {g('dram__throughput.avg.pct_of_peak_sustained_elapsed'):.1f} | {g('sm__throughput.avg.pct_of_peak_sustained_elapsed'):.1f} | "
-      f"{g('launch__grid_size'):.0f} | {g('launch__block_size'):.0f} | {g('launch__waves_per_multiprocessor'):.2f} | {g('sm__warps_active.avg.pct_of_peak_sustained_active'):.1f} | "
+      f"{fm(g('launch__grid_size'))} | {fm(g('launch__block_size'))} | {fm(g('launch__waves_per_multiprocessor'), 2)} | {g('sm__warps_active.avg.pct_of_peak_sustained_active'):.1f} | "
       f"{g('smsp__average_warp_latency_per_inst_issued.ratio'):.1f} | {g('l1tex__t_sector_hit_rate.pct'):.1f} | {g('lts__t_sector_hit_rate.pct'):.1f} |")
 P("")
 
@@ -151,7 +155,7 @@ for r in ncu:
     g = lambda c: first_full(rows, c)
     d = g("gpu__time_duration.sum"); rd = g("dram__bytes_read.sum"); wr = g("dram__bytes_write.sum")
     P(f"| {name} | {d / 1e3:.0f} | {rd / 1e6:.0f} | {wr / 1e6:.0f} | {(rd + wr) / 1e6 / SCORE:.1f} | {(rd + wr) / d:.0f} | {g('dram__throughput.avg.pct_of_peak_sustained_elapsed'):.0f} | "
-      f"{g('launch__grid_size'):.0f} | {g('launch__block_size'):.0f} | {g('launch__waves_per_multiprocessor'):.2f} | {g('sm__warps_active.avg.pct_of_peak_sustained_active'):.0f} |")
+      f"{fm(g('launch__grid_size'))} | {fm(g('launch__block_size'))} | {fm(g('launch__waves_per_multiprocessor'), 2)} | {g('sm__warps_active.avg.pct_of_peak_sustained_active'):.0f} |")
 P("")
 
 # 5. unet2 Float32
