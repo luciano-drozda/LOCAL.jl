@@ -6,8 +6,9 @@ Date of the measurements: 2026-12-01. This file describes how the numbers in `tr
 
 | File | Content |
 |---|---|
-| `plot_transformer_stade_vs_jax.py` | Standalone script. Reads the `.h5` file and draws the figure. Option `--readings` selects the runtime readings (default `wall,span`). |
+| `plot_transformer_stade_vs_jax.py` | Standalone script. Reads the `.h5` file and draws the figure. Default: host clock and span in one PNG. `--readings wall` or `--readings span` draws one reading. `--variants` writes the three PNG files. Each reading keeps its color. |
 | `transformer_f32_measurements.h5` | Runtime and memory numbers of STADE and JAX (jit). Layout in section 8. |
+| `STADE_transformer_vs_JAX_f32_time_and_memory_hostclock_only.png`, `..._span_only.png` | Same figure with the host-clock bars only, or the span bars only. |
 | `STADE_transformer_vs_JAX_f32_time_and_memory.png` | Figure. Runtime: host clock and GPU span, both from job SPAN2. Memory: STADE live peak against JAX resident footprint. |
 | `scripts/STADE_input_transformer_block.jl` | STADE input: the kernel in the Julia subset that STADE accepts. |
 | `scripts/STADE_input_roles_transformer_block.json` | STADE input: the output arrays (`deps`) and the differentiated arrays. JAX uses the same sets. |
