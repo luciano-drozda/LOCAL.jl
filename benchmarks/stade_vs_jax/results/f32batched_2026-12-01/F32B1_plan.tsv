@@ -1,0 +1,6 @@
+stade	Y	transformer_block	-	time,mem_adjoint
+stade	T	transformer_block	-	time,mem_adjoint
+stade	Q	transformer_block	-	time,mem_adjoint
+jax	J32	transformer_block	bench_d512_T512	time
+jax	J32	transformer_block	bench_d1024_T1024	time
+jax	J32	transformer_block	bench_d2048_T1024	time
