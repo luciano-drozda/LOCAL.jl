@@ -73,7 +73,7 @@ function bench_sizes(name)
         t["bench_d1024_T64_h4"] = (tt = 64, d = 1024, nh = 4, dff = 4096); t["bench_d1024_T128_h4"] = (tt = 128, d = 1024, nh = 4, dff = 4096)
     elseif name == "euler3d_step"
         t["small"] = (n = 7,)
-        t["tiny"] = (n = 5,); t["bench_n128"] = (n = 128,); t["bench_n192"] = (n = 192,); t["bench_n256"] = (n = 256,)
+        t["tiny"] = (n = 5,); t["bench_n128"] = (n = 128,); t["bench_n192"] = (n = 192,); t["bench_n224"] = (n = 224,); t["bench_n256"] = (n = 256,)
     elseif name == "mg2d_poisson"   # nf = interior points per direction (nf + 1 divisible by 128), 8 grids
         t["small"] = (nf = 255, ncyc = 2, npre = 1, npost = 1, ncs = 3)
         t["tiny"] = (nf = 255, ncyc = 1, npre = 1, npost = 1, ncs = 2)
