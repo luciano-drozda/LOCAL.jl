@@ -20,7 +20,7 @@ The benchmark has run on a V100 (krakengpu1) since 2026-11-26. The newest full t
 | `zfill_2026-11-29` | The zeroing of cotangents (ZFILL.md, STADE12.md), the dead adjoint arguments, and the live peak of the temporary arrays (LIVE.md). |
 | `profile_2026-11-30` | Counters (ncu) and kernel tables (nsys) of the dense kernels: why mlp3, transformer_block and unet2 Float32 are slower than JAX (PROF10.md). |
 | `winograd_2026-11-30` | Single-layer test of a Winograd form of the 3x3 convolution in STADE Float32 against the direct form and JAX: slower, so no full network (WINO1.md). |
-| `f32batched_2026-12-01` | Float32 batched cuBLAS product (STADE v0.8.13) on the V100: `transformer_block` adjoint 12 to 14 % faster than the non-batched Float32 config, 1.07 to 1.17 of the JAX time (F32B1.md). |
+| `f32batched_2026-12-01` | Float32 batched cuBLAS product (STADE v0.8.13) on the V100: `transformer_block` adjoint 12 to 14 % faster than the non-batched Float32 config, 1.07 to 1.17 of the JAX time (F32B1.md). GPU timeline (nsys span and busy, throughput) of the same case: the readings agree at d1024 and d2048 and differ at d512 (SPAN.md). |
 
 ## Known limits (2026-12-01)
 

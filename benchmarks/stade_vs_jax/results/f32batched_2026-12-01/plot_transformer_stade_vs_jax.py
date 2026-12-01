@@ -2,15 +2,18 @@
 """Plots GPU runtime and GPU memory usage of STADE against JAX (jit) for the Float32 transformer_block on a V100.
 
 Usage:
-    python3 plot_transformer_stade_vs_jax.py [--h5 transformer_f32_measurements.h5] [--timer events|wall] [--out FILE.png]
+    python3 plot_transformer_stade_vs_jax.py [--h5 transformer_f32_measurements.h5] [--readings wall,span] [--out FILE.png]
 
 Needs: Python 3, numpy, h5py, matplotlib. It reads only the .h5 file. It does not need STADE, Julia, JAX or a GPU.
 
 Every bar is a ratio STADE / JAX. Below 1 means STADE is better.
-  Runtime ratio: median time of 30 calls of STADE (config Y) over median time of 30 calls of JAX (jit).
-    --timer events (default): STADE time from CUDA events, JAX time from the host clock (the JAX timer).
-    --timer wall:             both times from the host clock with a device synchronization (headline of PROTOCOL.md).
-  Memory ratio: STADE live peak over JAX resident footprint (definitions in PROTOCOL.md section 4).
+Runtime: one bar per reading and size. All readings come from job SPAN2 (same GPU state). Readings (see PROTOCOL.md section 3):
+  wall        host clock around one call, with a device synchronization, for both frameworks. What the user waits for.
+  span        nsys: first start to last end of the GPU operations of one call, for both frameworks. The GPU timeline, with the gaps between kernels.
+  busy        nsys: length of the union of the GPU operation intervals (no gaps).
+  throughput  time of one call in a series of 30 calls, one synchronization (no profiler).
+  events      STADE: CUDA events. JAX: host clock (the JAX timer). The two instruments differ.
+Memory: STADE live peak over JAX resident footprint (PROTOCOL.md section 4).
 """
 import argparse, os
 import numpy as np, h5py
@@ -21,35 +24,42 @@ import matplotlib.pyplot as plt
 HERE = os.path.dirname(os.path.abspath(__file__))
 SIZES = ["bench_d512_T512", "bench_d1024_T1024", "bench_d2048_T1024"]
 LABELS = ["d = 512\nT = 512", "d = 1024\nT = 1024", "d = 2048\nT = 1024"]
-BAR = "#5b8fc9"
+READ = {"wall": ("host clock (wall)", "#5b8fc9"), "span": ("GPU span (nsys)", "#d9822b"), "busy": ("GPU busy (nsys)", "#8e6bb8"),
+        "throughput": ("throughput (30 calls)", "#4f9d69"), "events": ("STADE: CUDA events", "#8a8a8a")}
+MEM_COLOR = "#5b8fc9"
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--h5", default=os.path.join(HERE, "transformer_f32_measurements.h5"))
-ap.add_argument("--timer", choices=("events", "wall"), default="events")
+ap.add_argument("--readings", default="wall,span", help="comma list of: " + ", ".join(READ))
 ap.add_argument("--out", default=os.path.join(HERE, "STADE_transformer_vs_JAX_f32_time_and_memory.png"))
 args = ap.parse_args()
+readings = args.readings.split(",")
+bad = [r for r in readings if r not in READ]
+if bad: ap.error(f"unknown reading {bad}")
 
 with h5py.File(args.h5, "r") as f:
     def val(path): return float(f[path][()])
-    ratios = {k: [] for k in ("time_fwd", "time_adj", "mem_fwd", "mem_adj")}
-    for s in SIZES:
-        for key, prog in (("fwd", "primal"), ("adj", "adjoint")):
-            ratios["time_" + key].append(val(f"time/stade_Y/{s}/{prog}/{args.timer}/median") / val(f"time/jax_J32/{s}/{prog}/wall/median"))
-            ratios["mem_" + key].append(val(f"memory/stade_Y/{s}/{prog}/live_peak_mb") / val(f"memory/jax_J32/{s}/{prog}/footprint_mb"))
-    meta = dict(f["meta"].attrs)
+    def seconds(fw, s, prog, reading):
+        base = f"runtime/SPAN2/{fw}/{s}/{prog}"
+        if reading in ("wall", "throughput"): return val(f"{base}/{reading}/median")
+        if reading == "events": return val(f"{base}/events/median") if fw == "stade_Y" else val(f"{base}/wall/median")
+        return val(f"gpu_timeline/SPAN2/{fw}/{s}/{prog}/{reading}_median_s")
+    rt = {(rd, prog): [seconds("stade_Y", s, prog, rd) / seconds("jax_J32", s, prog, rd) for s in SIZES] for rd in readings for prog in ("primal", "adjoint")}
+    mem = {prog: [val(f"memory/stade_Y/{s}/{prog}/live_peak_mb") / val(f"memory/jax_J32/{s}/{prog}/footprint_mb") for s in SIZES] for prog in ("primal", "adjoint")}
 
-# Font sizes
-F_SECTION, F_PANEL, F_BAR, F_TICK, F_AXIS, F_LEGEND, F_NOTE = 40, 28, 22, 16, 18, 17, 13
+F_SECTION, F_PANEL, F_TICK, F_AXIS, F_LEGEND, F_NOTE = 40, 28, 16, 18, 16, 13
+F_BAR = {1: 22, 2: 19, 3: 15}.get(len(readings), 13)
 
-def panel(ax, key, title, ylim, ylabel=None, legend=False):
-    v = ratios[key]
-    ax.bar(range(3), v, 0.55, color=BAR, label="STADE, config Y (Float32)")
+def panel(ax, series, title, ylim, ylabel=None, legend=False):
+    k = len(series); w = 0.8 / k
+    for j, (label, color, v) in enumerate(series):
+        xs = np.arange(3) + (j - (k - 1) / 2) * w
+        ax.bar(xs, v, w * 0.95, color=color, label=label)
+        for x0, x in zip(xs, v):
+            ax.text(x0, x + ylim * 0.012, f"{x:.2f}", ha="center", va="bottom", fontsize=F_BAR if k > 1 else 22, fontweight="bold",
+                    bbox=dict(fc="white", ec="none", pad=1.2, alpha=0.85))
     ax.axhline(1.0, color="k", ls="--", lw=1.6, label="parity (STADE = JAX jit)")
-    for i, x in enumerate(v):
-        ax.text(i, x + ylim * 0.012, f"{x:.2f}", ha="center", va="bottom", fontsize=F_BAR, fontweight="bold",
-                bbox=dict(fc="white", ec="none", pad=1.5, alpha=0.85))
-    ax.set_xticks(range(3)); ax.set_xticklabels(LABELS, fontsize=F_TICK)
-    ax.tick_params(axis="y", labelsize=F_TICK)
+    ax.set_xticks(range(3)); ax.set_xticklabels(LABELS, fontsize=F_TICK); ax.tick_params(axis="y", labelsize=F_TICK)
     ax.set_xlabel("size (model width d, sequence length T)", fontsize=F_AXIS - 2)
     ax.set_ylim(0, ylim); ax.set_title(title, fontsize=F_PANEL, pad=14)
     if ylabel: ax.set_ylabel(ylabel, fontsize=F_AXIS)
@@ -60,20 +70,21 @@ fig = plt.figure(figsize=(13, 15.5))
 W, Hh = 0.37, 0.25
 pos = {(0, 0): [0.10, 0.625, W, Hh], (0, 1): [0.58, 0.625, W, Hh], (1, 0): [0.10, 0.115, W, Hh], (1, 1): [0.58, 0.115, W, Hh]}
 ax = {k: fig.add_axes(v) for k, v in pos.items()}
-timer_note = "CUDA events" if args.timer == "events" else "host clock"
-panel(ax[0, 0], "time_fwd", "Forward pass", 2.0, "time / JAX (jit) time", True)
-panel(ax[0, 1], "time_adj", "Adjoint", 2.0)
-panel(ax[1, 0], "mem_fwd", "Forward pass", 2.3, "GPU memory / JAX (jit) memory", True)
-panel(ax[1, 1], "mem_adj", "Adjoint", 2.3)
+ser = lambda prog: [(READ[rd][0], READ[rd][1], rt[(rd, prog)]) for rd in readings]
+tylim = 2.3 if len(readings) > 1 else 2.0
+panel(ax[0, 0], ser("primal"), "Forward pass", tylim, "time / JAX (jit) time", True)
+panel(ax[0, 1], ser("adjoint"), "Adjoint", tylim)
+panel(ax[1, 0], [("STADE, config Y (Float32)", MEM_COLOR, mem["primal"])], "Forward pass", 2.3, "GPU memory / JAX (jit) memory", True)
+panel(ax[1, 1], [("STADE, config Y (Float32)", MEM_COLOR, mem["adjoint"])], "Adjoint", 2.3)
 fig.text(0.5, 0.955, "GPU Runtime", ha="center", va="center", fontsize=F_SECTION, fontweight="bold")
 fig.add_artist(plt.Rectangle((0, 0.51), 1, 0.014, transform=fig.transFigure, color="k"))
 fig.text(0.5, 0.455, "GPU Memory Usage", ha="center", va="center", fontsize=F_SECTION, fontweight="bold")
-fig.text(0.5, 0.02,
-         "Transformer block, Float32, Tesla V100-PCIE-16GB. STADE v0.8.13 config Y against JAX 0.12.0 jit. "
-         f"Time: median of 30 calls (STADE: {timer_note}).\n"
+fig.text(0.5, 0.022,
+         "Transformer block, Float32, Tesla V100-PCIE-16GB. STADE v0.8.13 config Y against JAX 0.12.0 jit.\n"
+         "Time: median of 30 calls (wall, events), of 7 repetitions of 30 calls (throughput), or of 3 calls (nsys).\n"
          "Memory: STADE live peak over JAX resident footprint. Ratio below 1: STADE is better.",
          ha="center", va="center", fontsize=F_NOTE, color="#444444")
 fig.savefig(args.out, dpi=150)
 print("wrote", args.out)
-for k, v in ratios.items():
-    print(f"{k:9s}", "  ".join(f"{x:.3f}" for x in v))
+for (rd, prog), v in rt.items(): print(f"time {rd:10s} {prog:8s}", "  ".join(f"{x:.3f}" for x in v))
+for prog, v in mem.items(): print(f"memory {prog:8s}", "  ".join(f"{x:.3f}" for x in v))
