@@ -71,6 +71,12 @@ function bench_sizes(name)
         t["bench_d256_T512_h8"] = (tt = 512, d = 256, nh = 8, dff = 1024); t["bench_d512_T128_h8"] = (tt = 128, d = 512, nh = 8, dff = 2048)
         t["bench_d512_T64_h8"] = (tt = 64, d = 512, nh = 8, dff = 2048); t["bench_d1024_T256_h8"] = (tt = 256, d = 1024, nh = 8, dff = 4096)
         t["bench_d1024_T64_h4"] = (tt = 64, d = 1024, nh = 4, dff = 4096); t["bench_d1024_T128_h4"] = (tt = 128, d = 1024, nh = 4, dff = 4096)
+    elseif name == "mg2d_poisson"   # nf = interior points per direction (nf + 1 divisible by 128), 8 grids
+        t["small"] = (nf = 255, ncyc = 2, npre = 1, npost = 1, ncs = 3)
+        t["tiny"] = (nf = 255, ncyc = 1, npre = 1, npost = 1, ncs = 2)
+        t["bench_n511"] = (nf = 511, ncyc = 3, npre = 1, npost = 1, ncs = 16)
+        t["bench_n1023"] = (nf = 1023, ncyc = 3, npre = 1, npost = 1, ncs = 16)
+        t["bench_n2047"] = (nf = 2047, ncyc = 3, npre = 1, npost = 1, ncs = 16)
     elseif name == "mpnn_gather"
         t["small"] = (nn = 40, nf = 6, nm = 5)
         t["tiny"] = (nn = 9, nf = 4, nm = 3)
@@ -174,6 +180,17 @@ function bench_inputs(name, size)
             :mu1 => bi_z(T), :rs1 => bi_z(T), :xn1 => bi_z(T * d), :qkv => bi_z(T * 3d), :sc => bi_z(nh * T * T), :den => bi_z(nh * T), :att => bi_z(T * d),
             :x2 => bi_z(T * d), :mu2 => bi_z(T), :rs2 => bi_z(T), :xn2 => bi_z(T * d), :hmid => bi_z(T * dff), :y => bi_z(T * d),
             :tt => T, :d => d, :nh => nh, :dff => dff]
+    end
+    if name == "mg2d_poisson"
+        # all grids one after the other, each with a frame of zeros: grid l has (n_l + 2)^2 entries; the interior of grid 1 holds the guess and the right-hand side
+        nl = [sz.nf]; for _ in 2:8; push!(nl, div(nl[end] - 1, 2)); end
+        S = sum((x + 2)^2 for x in nl); ld = sz.nf + 2
+        u0 = zeros(S); f0 = zeros(S)
+        for j in 1:sz.nf, i in 1:sz.nf
+            u0[j * ld + i + 1] = randn(rng); f0[j * ld + i + 1] = randn(rng)
+        end
+        return Pair{Symbol,Any}[:u => u0, :f => f0, :r => zeros(S), :t => zeros(S), :nrm => zeros(1),
+                                :nf => sz.nf, :ncyc => sz.ncyc, :npre => sz.npre, :npost => sz.npost, :ncs => sz.ncs]
     end
     if name == "mpnn_gather"
         # random graph, 3 to 9 incoming edges per node, edges sorted by receiver

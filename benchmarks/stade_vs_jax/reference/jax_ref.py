@@ -282,6 +282,79 @@ def conv3x3(a):
     return {"y": y.reshape(-1)}
 
 
+# ---------------------------------------------------------------- multigrid
+MG_NLEV = 8
+
+
+def _mg_nb(x):  # sum of the four neighbours of every interior point of the padded grid x
+    return x[1:-1, :-2] + x[1:-1, 2:] + x[:-2, 1:-1] + x[2:, 1:-1]
+
+
+def _mg_smooth(src, f, hh):  # weighted Jacobi, omega = 0.8: interior of the new iterate
+    return 0.2 * src[1:-1, 1:-1] + 0.2 * (_mg_nb(src) + hh * f[1:-1, 1:-1])
+
+
+def _mg_resid(u, f, hh):  # interior of the residual f - A u
+    return f[1:-1, 1:-1] - (4.0 * u[1:-1, 1:-1] - _mg_nb(u)) / hh
+
+
+def _mg_restrict(rp):  # full weighting of the padded grid rp: interior of the next coarser grid
+    nc = (rp.shape[0] - 3) // 2
+    S = lambda dy, dx: rp[2 + dy:2 * nc + 1 + dy:2, 2 + dx:2 * nc + 1 + dx:2]
+    return 0.0625 * (S(-1, -1) + S(-1, 1) + S(1, -1) + S(1, 1)) + 0.125 * (S(-1, 0) + S(1, 0) + S(0, -1) + S(0, 1)) + 0.25 * S(0, 0)
+
+
+def _mg_up1(c):  # linear interpolation along axis 0 of a padded array (m + 2 rows, zero frame) to 2m + 1 rows
+    m = c.shape[0] - 2
+    odd = 0.5 * (c[:-1] + c[1:])
+    pair = jnp.stack([odd[:-1], c[1:-1]], axis=1).reshape((2 * m,) + c.shape[1:])
+    return jnp.concatenate([pair, odd[-1:]], axis=0)
+
+
+def _mg_prolong(uc):  # bilinear prolongation of a padded coarse grid: interior of the next finer grid
+    return _mg_up1(_mg_up1(uc).T).T
+
+
+def mg2d_poisson(a):
+    nf, ncyc, npre, npost, ncs = (int(a[k]) for k in ("nf", "ncyc", "npre", "npost", "ncs"))
+    n = [nf]
+    for _ in range(MG_NLEV - 1):
+        n.append((n[-1] - 1) // 2)
+    ld = [x + 2 for x in n]
+    off = [0]
+    for l in range(MG_NLEV - 1):
+        off.append(off[-1] + ld[l] * ld[l])
+    h1 = 1.0 / (nf + 1)
+    hh = [h1 * h1 * 4.0 ** l for l in range(MG_NLEV)]
+    split = lambda x: [jnp.asarray(x)[off[l]:off[l] + ld[l] ** 2].reshape(ld[l], ld[l]) for l in range(MG_NLEV)]
+    u, f, r, t = split(a["u"]), split(a["f"]), split(a["r"]), split(a["t"])
+    # the kernel writes the interior of a grid and leaves the frame as it is: every write below is an update of the interior
+    put = lambda x, v: x.at[1:-1, 1:-1].set(v)
+
+    def pairs(l, count):  # relaxation pairs u -> t -> u
+        for _ in range(count):
+            t[l] = put(t[l], _mg_smooth(u[l], f[l], hh[l]))
+            u[l] = put(u[l], _mg_smooth(t[l], f[l], hh[l]))
+
+    for _ in range(ncyc):
+        for l in range(MG_NLEV - 1):  # down leg
+            if l > 0:
+                u[l] = put(u[l], 0.0)
+            pairs(l, npre)
+            r[l] = put(r[l], _mg_resid(u[l], f[l], hh[l]))
+            f[l + 1] = put(f[l + 1], _mg_restrict(r[l]))
+        u[MG_NLEV - 1] = put(u[MG_NLEV - 1], 0.0)  # coarsest grid
+        pairs(MG_NLEV - 1, ncs)
+        for l in range(MG_NLEV - 2, -1, -1):  # up leg
+            t[l] = put(t[l], u[l][1:-1, 1:-1] + _mg_prolong(u[l + 1]))
+            u[l] = put(u[l], _mg_smooth(t[l], f[l], hh[l]))
+            pairs(l, npost)
+    res = _mg_resid(u[0], f[0], hh[0])
+    r[0] = put(r[0], res)
+    cat = lambda xs: jnp.concatenate([x.reshape(-1) for x in xs])
+    return {"u": cat(u), "f": cat(f), "r": cat(r), "t": cat(t), "nrm": jnp.sum(res * res)[None]}
+
+
 FUNCS = {f.__name__: f for f in (heat3d_step, heat3d_multi, heat1d_multi, wave2d_step, burgers2d_step, swe2d_step, euler2d_step,
-                                 ufv_scatter_step, ufv_gather_step, mlp3, mlp3_push, mpnn_gather, transformer_block, unet2, conv3x3)}
+                                 ufv_scatter_step, ufv_gather_step, mlp3, mlp3_push, mpnn_gather, transformer_block, unet2, conv3x3, mg2d_poisson)}
 FUNCS["conv3x3w"] = conv3x3
