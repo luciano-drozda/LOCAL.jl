@@ -27,7 +27,7 @@ ap.add_argument("--max-sizes", type=int, default=0); ap.add_argument("--no-stade
 ap.add_argument("--configs", default="C,A"); ap.add_argument("--jax-configs", default="J"); ap.add_argument("--plan-file"); ap.add_argument("--limit-min", type=int, default=120); ap.add_argument("--stade-tmo", type=int, default=1800); ap.add_argument("--jax-tmo", type=int, default=500)
 o = ap.parse_args()
 phases = o.phases.split(",")
-bad = [p for p in phases if p not in ("time", "mem_primal", "mem_adjoint", "prof_primal", "prof_adjoint", "ncu_adjoint", "diag_primal", "diag_adjoint")]
+bad = [p for p in phases if p not in ("time", "mem_primal", "mem_adjoint", "prof_primal", "prof_adjoint", "prof_primal_nr", "prof_adjoint_nr", "thr_primal", "thr_adjoint", "ncu_adjoint", "diag_primal", "diag_adjoint")]
 if bad: sys.exit(f"unknown phase {bad}")
 fplan = [l.rstrip("\n").split("\t") for l in open(o.plan_file) if l.strip() and not l.startswith("#")] if o.plan_file else None
 if fplan:
@@ -59,6 +59,10 @@ if fplan:
             if not os.path.isfile(src): sys.exit(f"missing {src}")
             shutil.copy(src, f"{B}/stade/{k}_{cfg}.jl")
             # a script holds the runner of the time it was generated: a profile phase needs a script that knows it
+            if any(p.startswith("thr") for p in ph.split(",")) and "thr_adjoint" not in open(src).read():
+                sys.exit(f"{src} was generated before the throughput phases existed. Swap the runner (tools/swap_runner.py) or generate it again.")
+            if any(p.endswith("_nr") for p in ph.split(",")) and "prof_adjoint_nr" not in open(src).read():
+                sys.exit(f"{src} was generated before the phases prof_primal_nr and prof_adjoint_nr existed. Swap the runner (tools/swap_runner.py) or generate it again.")
             if any(p.startswith(("prof", "ncu")) for p in ph.split(",")) and "prof_adjoint" not in open(src).read():
                 sys.exit(f"{src} was generated before the profile phases existed. Generate it again (gen_stade_scripts.sh).")
         plan.append((fw, cfg, k, sz, ph))

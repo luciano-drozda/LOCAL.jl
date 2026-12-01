@@ -54,6 +54,10 @@ def smi_driver():
         return None
 
 
+THR_NCALLS = 30   # calls in one throughput repetition (the same value as THR_NCALLS of gpu/runner_body.jl)
+THR_NREP = 7      # repetitions of a throughput phase
+
+
 def prof_api():
     # start and stop functions of the CUDA profiler range. They do nothing if the driver library is absent (a CPU test).
     try:
@@ -135,7 +139,7 @@ def run_jax(meta, args, roles, warmup, reps, phase):
     primal = jax.jit(outs)
     adjoint = jax.jit(lambda xs, cot: jax.vjp(outs, xs)[1](cot)[0])
     cot = None
-    if phase in ("time", "mem_adjoint", "prof_adjoint", "diag_adjoint"):
+    if phase in ("time", "mem_adjoint", "prof_adjoint", "thr_adjoint", "diag_adjoint"):
         rng = np.random.default_rng(7)
         oshapes = [shp[k].shape for k in outk]
         cot = tuple(jax.device_put(rng.standard_normal(int(np.prod(sh))).astype(DT)).reshape(sh) for sh in oshapes)
@@ -147,6 +151,8 @@ def run_jax(meta, args, roles, warmup, reps, phase):
             "mem_adjoint": (("adjoint", adjoint, (xs, cot)),),
             "prof_primal": (("primal", primal, (xs,)),),
             "prof_adjoint": (("adjoint", adjoint, (xs, cot)),),
+            "thr_primal": (("primal", primal, (xs,)),),
+            "thr_adjoint": (("adjoint", adjoint, (xs, cot)),),
             "diag_primal": (("primal", primal, (xs,)),),
             "diag_adjoint": (("adjoint", adjoint, (xs, cot)),)}[phase]
     for name, fn, a in todo:
@@ -171,6 +177,19 @@ def run_jax(meta, args, roles, warmup, reps, phase):
             for _ in range(reps):
                 t0 = time.perf_counter(); jax.block_until_ready(fn(*a)); ts.append(time.perf_counter() - t0)
             res[name] = stats(ts); res[name]["first_call_s"] = first
+        elif phase.startswith("thr"):
+            # throughput: THR_NREP repetitions of THR_NCALLS calls one after the other, one synchronization at the end of each repetition.
+            # The result is the time of one call. No reset between the calls (the use in a loop). Same counts as the STADE runner (gpu/runner_body.jl).
+            for _ in range(4):
+                fn(*a)
+            jax.block_until_ready(fn(*a))
+            ts = []
+            for _ in range(THR_NREP):
+                t0 = time.perf_counter()
+                for _ in range(THR_NCALLS):
+                    r = fn(*a)
+                jax.block_until_ready(r); ts.append((time.perf_counter() - t0) / THR_NCALLS)
+            res["throughput"] = stats(ts); res["calls_per_repetition"] = THR_NCALLS; res["first_call_s"] = first
         elif phase.startswith("prof"):
             for _ in range(2):
                 jax.block_until_ready(fn(*a))
@@ -197,7 +216,7 @@ def run_jax(meta, args, roles, warmup, reps, phase):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--case", required=True); p.add_argument("--roles", required=True)
-    p.add_argument("--phase", default="time", choices=["time", "mem_primal", "mem_adjoint", "prof_primal", "prof_adjoint", "diag_primal", "diag_adjoint"])
+    p.add_argument("--phase", default="time", choices=["time", "mem_primal", "mem_adjoint", "prof_primal", "prof_adjoint", "thr_primal", "thr_adjoint", "diag_primal", "diag_adjoint"])
     p.add_argument("--warmup", type=int, default=5); p.add_argument("--reps", type=int, default=30)
     o = p.parse_args()
     meta, args = load_case(o.case)

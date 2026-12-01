@@ -16,10 +16,10 @@ mkdir -p "$W/standin/all"
 for f in "$W"/gen/all/*.jl; do python3 "$HERE/cpu_standin.py" "$f" "$W/standin/all/$(basename "$f")"; done
 [ -x "$W/home/stade_fw_venv/bin/python" ] || python3 -m venv --system-site-packages "$W/home/stade_fw_venv"
 SZ=$(python3 -c "import sys; sys.path.insert(0,'$PKG/gpu'); from specs import SZ; print(SZ['$K'][0])")
-printf 'stade\tC\t%s\t%s\tprof_primal,prof_adjoint,ncu_adjoint,ncu_adjoint@cuda_kernel_@9,ncu_adjoint@cuda_kernel_@10\njax\tJ\t%s\t%s\tprof_primal,prof_adjoint\n' "$K" "$SZ" "$K" "$SZ" > "$W/plan.tsv"
+printf 'stade\tC\t%s\t%s\tprof_primal,prof_adjoint,prof_primal_nr,prof_adjoint_nr,ncu_adjoint,ncu_adjoint@cuda_kernel_@9,ncu_adjoint@cuda_kernel_@10\njax\tJ\t%s\t%s\tprof_primal,prof_adjoint\n' "$K" "$SZ" "$K" "$SZ" > "$W/plan.tsv"
 run_job() {   # name, environment assignments...
   local n=$1; shift
-  python3 "$PKG/cluster/build_job.py" "$W/$n" --stade-dir "$W/standin" --roles "$W/gen" --plan-file "$W/plan.tsv" > "$W/$n.build.log" 2>&1
+  python3 "$PKG/cluster/build_job.py" "$W/$n" --stade-dir "${SD:-$W/standin}" --roles "$W/gen" --plan-file "$W/plan.tsv" > "$W/$n.build.log" 2>&1
   python3 -c "import json,sys; open(sys.argv[2],'w').write(json.load(open(sys.argv[1]))['input']['_script'])" "$W/$n/job.json" "$W/$n/driver.jl"
   (cd /tmp && env WORK="$W/home" GPU_WAIT_S=5 FAKE_USED=0 "$@" julia --startup-file=no "$W/$n/driver.jl" > "$W/$n/result.json" 2> "$W/$n/driver.err")
 }
@@ -35,6 +35,9 @@ for r in d["runs"]:
     calls = [q for q in (prog.get("results") or [prog]) if q.get("prof_calls_s")]
     calls = calls[0]["prof_calls_s"] if calls else []
     ok = ok and len(calls) == 3
+    # the resets inside the profiler range: 3 for prof_*, 0 for prof_*_nr (STADE only)
+    pr = [q for q in (prog.get("results") or [prog]) if "prof_resets" in q]
+    if r["fw"] == "stade" and r["phase"].startswith("prof_"): ok = ok and bool(pr) and pr[0]["prof_resets"] == (0 if r["phase"].endswith("_nr") else 3)
     print(("ok  " if ok else "BAD ") + f"{r['fw']:5s} {r['phase']:13s} exit={r['exit']} mode={x.get('mode')} capture={x.get('capture')} prog.phase={prog.get('phase')} calls={calls}")
     bad += not ok
 sys.exit(1 if bad else 0)
@@ -74,5 +77,14 @@ python3 - "$W/fb/result.json" <<'PY'
 import json, sys
 d = json.loads(open(sys.argv[1]).read().strip().splitlines()[-1])
 n = [r for r in d["runs"] if r["phase"].startswith("prof_") and (r["result"] or {}).get("capture") == "none" and (r["result"] or {}).get("kern_csv")]
-print("fallback runs with a kernel table:", len(n)); sys.exit(0 if len(n) == 4 else 1)
+print("fallback runs with a kernel table:", len(n)); sys.exit(0 if len(n) == 6 else 1)
 PY
+echo "== sabotage: the phases *_nr reset the inputs inside the range (the check must FAIL)"
+mkdir -p "$W/sabnr/all"
+for f in "$W"/standin/all/*.jl; do python3 - "$f" "$W/sabnr/all/$(basename "$f")" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); a = 'NORESET = endswith(PHASE, "_nr")'
+assert s.count(a) == 1; open(sys.argv[2], "w").write(s.replace(a, "NORESET = false"))
+PY
+done
+SD="$W/sabnr" run_job sabnr; if check sabnr range > "$W/sabnr.out" 2>&1; then echo "BAD the sabotage was not caught"; exit 1; else echo "ok  sabotage caught"; fi

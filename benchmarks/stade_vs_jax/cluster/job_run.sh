@@ -15,6 +15,7 @@
 # also record the largest number of bytes that one call holds in temporary arrays at one time (live_peak_*_call_mb). Config W is L with STADE_TRACK_FREE=2: the frees are not
 # subtracted, so the result must equal the sum of all allocations of the call (control).
 # The phases diag_primal and diag_adjoint read the compiled program of JAX (reference/jax_diag.py).
+# The phases thr_primal and thr_adjoint measure the throughput of calls one after the other (no profiler; STADE needs the size in the plan like a profile phase).
 # The phases prof_primal and prof_adjoint run under nsys, the phase ncu_adjoint runs the adjoint under ncu (cluster/prof_cmd.sh).
 # Each run is one process. Each run writes OUT/NNNN/{info.txt,out.json,err.txt,gpu_before.json,gpu.json}.
 set -u
@@ -54,6 +55,8 @@ while IFS=$'\t' read -r fw cfg k sz phases; do
   for ph in ${phases//,/ }; do
     case $ph in
       prof_*) run_one stade "$cfg" "$k" "$sz" "$ph" "${STADE_RUN_TMO:-1800}" $PROF nsys \
+                env STADE_PHASE="$ph" STADE_SIZE="$sz" BENCH_CONFIG="$cfg" "$JULIA_BIN" --startup-file=no --project="$JPROJ" "$BUNDLE/stade/${k}_${cfg}.jl";;
+      thr_*)  run_one stade "$cfg" "$k" "$sz" "$ph" "${STADE_RUN_TMO:-1800}" \
                 env STADE_PHASE="$ph" STADE_SIZE="$sz" BENCH_CONFIG="$cfg" "$JULIA_BIN" --startup-file=no --project="$JPROJ" "$BUNDLE/stade/${k}_${cfg}.jl";;
       ncu_*)  # the phase can carry a kernel-name regex and a variant: ncu_adjoint@REGEX@N (no comma and no space in the regex). Variants (tools of PROF10):
               # 1 kernel replay, one-pass metrics  2 kernel replay, sections  3 as 2 with JULIA_CUDA_MEMORY_POOL=none  4 application replay, sections

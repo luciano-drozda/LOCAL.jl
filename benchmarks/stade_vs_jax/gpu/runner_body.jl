@@ -7,15 +7,23 @@
 #   mem_adjoint the inputs, the gradient buffers and the stacks are on the device. First call, 3 calls, memory reading. No timing.
 #   prof_primal, prof_adjoint  one size (environment STADE_SIZE, for example bench_1e6). First call, one warm-up call, then 3 calls between
 #               cuProfilerStart and cuProfilerStop, so that nsys or ncu (capture range = profiler API) records only these calls. No timing.
-# The reset of the inputs is outside every timer.
+#   prof_primal_nr, prof_adjoint_nr  as prof_primal and prof_adjoint, but with no reset of the inputs inside the profiler range, so the range holds
+#               only the 3 calls and the synchronizations (the same structure as the JAX profile phase). The result has "prof_resets" (3 or 0).
+#   thr_primal, thr_adjoint  one size (STADE_SIZE). Throughput: first call, 4 warm-up calls, then 7 repetitions of 30 calls one after the other with ONE device
+#               synchronization at the end of each repetition. The result is the time of one call (the repetition time divided by 30). No reset between
+#               the calls, so the host launches each call while the device still runs the previous one (the use in a loop). No profiler.
+# The reset of the inputs is outside every timer (except in the phases thr_*, which have no reset between the calls).
 # ======================================================================================
 using Statistics
 const PHASE = get(ENV, "STADE_PHASE", "time")
-PHASE in ("time", "mem_primal", "mem_adjoint", "prof_primal", "prof_adjoint") || error("STADE_PHASE must be time, mem_primal, mem_adjoint, prof_primal or prof_adjoint, got $PHASE")
+PHASE in ("time", "mem_primal", "mem_adjoint", "prof_primal", "prof_adjoint", "prof_primal_nr", "prof_adjoint_nr", "thr_primal", "thr_adjoint") || error("STADE_PHASE must be time, mem_primal, mem_adjoint, prof_primal, prof_adjoint, prof_primal_nr, prof_adjoint_nr, thr_primal or thr_adjoint, got $PHASE")
 const ISMEM = PHASE in ("mem_primal", "mem_adjoint")
 const ISPROF = startswith(PHASE, "prof")
+const ISTHR = startswith(PHASE, "thr")
 const HAVE_CUDA = isdefined(@__MODULE__, :CUDA)   # the CPU stand-in (tools/cpu_standin.py) defines a CUDA module too
 const SUFFIX = "cuda"
+const THR_NCALLS = parse(Int, get(ENV, "STADE_THR_NCALLS", "30"))   # calls in one throughput repetition (the test tools/test_thr_chain.sh sets another value)
+const THR_NREP = 7      # repetitions of a throughput phase
 # The element type of the device arrays. The generated header defines PRECISION (STADE_PRECISION of make_scripts.jl). The CPU reference stays Float64.
 const PREC = @isdefined(PRECISION) ? PRECISION : Float64
 _dv(v) = v isa AbstractArray && eltype(v) <: AbstractFloat ? PREC.(v) : v   # a float array in the element type of the run
@@ -180,19 +188,37 @@ function run_size(label, verify)
 
     # profile phases: 3 calls inside the profiler range. The reset before each call (outside the call) is inside the range too, so the kernels
     # of the reset (fill!) appear in the trace. The report sets them apart by name.
+    NORESET = endswith(PHASE, "_nr")
     function prof_calls(f, reset!)
         reset!(); res["first_call_s"] = @elapsed (f(); _sync())
         reset!(); f(); _sync()
-        ts = Float64[]
+        ts = Float64[]; nres = 0
         _pstart()
         for _ in 1:3
-            reset!(); _sync(); push!(ts, _wtime(f))
+            NORESET || (reset!(); nres += 1)
+            _sync(); push!(ts, _wtime(f))
         end
         _pstop()
-        res["prof_calls_s"] = ts
+        res["prof_calls_s"] = ts; res["prof_resets"] = nres
         return res
     end
-    PHASE == "prof_primal" && return prof_calls(() -> fp(pargs...), reset_p!)
+    startswith(PHASE, "prof_primal") && return prof_calls(() -> fp(pargs...), reset_p!)
+
+    # throughput phases: THR_NCALLS calls one after the other, one synchronization at the end, THR_NREP repetitions
+    function thr_calls(f, reset!)
+        reset!(); res["first_call_s"] = @elapsed (f(); _sync())
+        for _ in 1:4; f(); end
+        _sync()
+        ts = Float64[]
+        for _ in 1:THR_NREP
+            _sync(); t0 = time_ns()
+            for _ in 1:THR_NCALLS; f(); end
+            _sync(); push!(ts, (time_ns() - t0) * 1e-9 / THR_NCALLS)
+        end
+        res["throughput"] = _stats(ts); res["calls_per_repetition"] = THR_NCALLS
+        return res
+    end
+    PHASE == "thr_primal" && return thr_calls(() -> fp(pargs...), reset_p!)
 
     if PHASE == "mem_primal"
         # only the inputs are on the device: no gradient buffers, no stacks
@@ -224,7 +250,8 @@ function run_size(label, verify)
     res["grad_mb"] = sum((sizeof(b) for (_, b) in g); init = 0) / 1e6
     res["device_mb_estimate"] = res["input_mb"] + res["grad_mb"] + res["stack_mb"]
 
-    PHASE == "prof_adjoint" && return prof_calls(() -> fb(vals...), reset_a!)
+    startswith(PHASE, "prof_adjoint") && return prof_calls(() -> fb(vals...), reset_a!)
+    PHASE == "thr_adjoint" && return thr_calls(() -> fb(vals...), reset_a!)
 
     if PHASE == "mem_adjoint"
         _settle(); res["mem_setup_mb"] = _rd(_used_dev(), mem0)   # inputs + gradient buffers + stacks, nothing else live
@@ -347,8 +374,8 @@ end
 # the memory phases skip the verify sizes (the time phase checks them)
 # a profile phase runs the one size named in STADE_SIZE
 _psz = get(ENV, "STADE_SIZE", "")
-ISPROF && ((!isempty(_psz) && any(x -> x[1] == _psz, SIZES)) || error("STADE_SIZE=\"$_psz\" is not a size of $NAME"))
-for (label, verify) in (PHASE == "time" ? (get(ENV, "STADE_ONLY_VERIFY", "0") == "1" ? filter(x -> x[2], SIZES) : SIZES) : ISPROF ? filter(x -> x[1] == _psz, SIZES) : filter(x -> !x[2], SIZES))
+(ISPROF || ISTHR) && ((!isempty(_psz) && any(x -> x[1] == _psz, SIZES)) || error("STADE_SIZE=\"$_psz\" is not a size of $NAME"))
+for (label, verify) in (PHASE == "time" ? (get(ENV, "STADE_ONLY_VERIFY", "0") == "1" ? filter(x -> x[2], SIZES) : SIZES) : (ISPROF || ISTHR) ? filter(x -> x[1] == _psz, SIZES) : filter(x -> !x[2], SIZES))
     r = try
         run_size(label, verify)
     catch err
