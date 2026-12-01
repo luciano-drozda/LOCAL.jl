@@ -56,6 +56,7 @@ def smi_driver():
 
 THR_NCALLS = 30   # calls in one throughput repetition (the same value as THR_NCALLS of gpu/runner_body.jl)
 THR_NREP = 7      # repetitions of a throughput phase
+PROF_WARM = 30    # warm-up calls before the profiler range (the same value as PROF_WARM of gpu/runner_body.jl); 2 before 2026-12-01
 
 
 def prof_api():
@@ -191,7 +192,7 @@ def run_jax(meta, args, roles, warmup, reps, phase):
                 jax.block_until_ready(r); ts.append((time.perf_counter() - t0) / THR_NCALLS)
             res["throughput"] = stats(ts); res["calls_per_repetition"] = THR_NCALLS; res["first_call_s"] = first
         elif phase.startswith("prof"):
-            for _ in range(2):
+            for _ in range(PROF_WARM):
                 jax.block_until_ready(fn(*a))
             start, stop = prof_api(); ts = []
             start()

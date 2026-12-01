@@ -24,6 +24,7 @@ const HAVE_CUDA = isdefined(@__MODULE__, :CUDA)   # the CPU stand-in (tools/cpu_
 const SUFFIX = "cuda"
 const THR_NCALLS = parse(Int, get(ENV, "STADE_THR_NCALLS", "30"))   # calls in one throughput repetition (the test tools/test_thr_chain.sh sets another value)
 const THR_NREP = 7      # repetitions of a throughput phase
+const PROF_WARM = 30    # warm-up calls before the profiler range of the phases prof_*_nr (and of the JAX profile phases)
 # The element type of the device arrays. The generated header defines PRECISION (STADE_PRECISION of make_scripts.jl). The CPU reference stays Float64.
 const PREC = @isdefined(PRECISION) ? PRECISION : Float64
 _dv(v) = v isa AbstractArray && eltype(v) <: AbstractFloat ? PREC.(v) : v   # a float array in the element type of the run
@@ -192,6 +193,8 @@ function run_size(label, verify)
     function prof_calls(f, reset!)
         reset!(); res["first_call_s"] = @elapsed (f(); _sync())
         reset!(); f(); _sync()
+        # the phases *_nr: PROF_WARM calls one after the other first, so that the device clock is at its working value when the range starts (see results/f32batched_2026-12-01/SPAN.md)
+        NORESET && (for _ in 1:PROF_WARM; f(); end; _sync())
         ts = Float64[]; nres = 0
         _pstart()
         for _ in 1:3

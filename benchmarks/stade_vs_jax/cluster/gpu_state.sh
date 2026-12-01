@@ -32,7 +32,7 @@ case "${1:-snap}" in
     ;;
   start)
     F="$2"; THR=$(fld_thr)
-    $SMI --query-gpu=clocks.sm,clocks.mem,temperature.gpu,power.draw,memory.used,$THR --format=csv,noheader,nounits -lms 1000 > "$F" 2>/dev/null &
+    $SMI --query-gpu=clocks.sm,clocks.mem,temperature.gpu,power.draw,memory.used,$THR --format=csv,noheader,nounits -lms ${GPU_SAMPLE_MS:-200} > "$F" 2>/dev/null &
     echo $! > "$F.pid"
     ;;
   stop)
@@ -48,8 +48,10 @@ case "${1:-snap}" in
     or=0
     for h in $(printf '%s\n' "$S" | cut -d, -f6 | sort -u); do or=$((or | $(hexv "$h"))); done
     bad=false; [ $((or & bad_mask)) -ne 0 ] && bad=true
-    printf '{"samples":%s,"sm_clock_min":%s,"sm_clock_median":%s,"sm_clock_max":%s,"mem_clock_median":%s,"temp_max":%s,"power_max":%s,"mem_used_max_mib":%s,"throttle_or":"0x%x","throttle_bad":%s}\n' \
-      "$n" "$(mn 1)" "$(med 1)" "$(mx 1)" "$(med 2)" "$(mx 3)" "$(mx 4)" "$(mx 5)" "$or" "$bad"
+    # the samples with an SM clock above 600 MHz (the device is not idle): their count and their median clock
+    hi=$(col 1 | awk '$1 > 600 {a[++k]=$1} END{if(k) print k, a[int((k+1)/2)]; else print 0, "null"}')
+    printf '{"samples":%s,"sm_clock_busy_samples":%s,"sm_clock_busy_median":%s,"sm_clock_min":%s,"sm_clock_median":%s,"sm_clock_max":%s,"mem_clock_median":%s,"temp_max":%s,"power_max":%s,"mem_used_max_mib":%s,"throttle_or":"0x%x","throttle_bad":%s}\n' \
+      "$n" "${hi% *}" "${hi#* }" "$(mn 1)" "$(med 1)" "$(mx 1)" "$(med 2)" "$(mx 3)" "$(mx 4)" "$(mx 5)" "$or" "$bad"
     ;;
   *) echo "usage: gpu_state.sh snap | start FILE | stop FILE" >&2; exit 2;;
 esac
