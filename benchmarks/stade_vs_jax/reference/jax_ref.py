@@ -148,6 +148,43 @@ def euler2d_step(a):
     return {nm: (U[i] - 0.1 * res[i]).reshape(-1) for i, nm in enumerate(("rhon", "mxn", "myn", "enern"))}
 
 
+def _euler3_flux(UL, UR, axis):
+    # fields r, mx, my, mz, E; axis 2 = x, 1 = y, 0 = z (x is the fastest index of the flat array)
+    iq = {2: 1, 1: 2, 0: 3}[axis]
+    tq = [q for q in (1, 2, 3) if q != iq]
+    def side(U):
+        r, E = U[0], U[4]
+        mn = U[iq]
+        u = mn / r
+        p = 0.4 * (E - 0.5 * (U[1] * U[1] + U[2] * U[2] + U[3] * U[3]) / r)
+        c = jnp.sqrt(1.4 * p / r)
+        return u, c, {iq: mn * u + p, tq[0]: U[tq[0]] * u, tq[1]: U[tq[1]] * u, 4: (E + p) * u}
+    uL, cL, FL = side(UL)
+    uR, cR, FR = side(UR)
+    sp = jnp.maximum(jnp.abs(uL) + cL, jnp.abs(uR) + cR)
+    G = [0.5 * (UL[iq] + UR[iq]) - 0.5 * sp * (UR[0] - UL[0])]
+    for q in (1, 2, 3, 4):
+        G.append(0.5 * (FL[q] + FR[q]) - 0.5 * sp * (UR[q] - UL[q]))
+    return G
+
+
+def euler3d_step(a):
+    n = int(a["n"])
+    U = [jnp.asarray(a[k]).reshape(n, n, n) for k in ("rho", "mx", "my", "mz", "ener")]
+    res = [0.0] * 5
+    for axis in (2, 1, 0):
+        L, R = [], []
+        for q in U:
+            lo, hi = _nb(q, axis)
+            s = _minmod(q - lo, hi - q)
+            L.append(q + 0.5 * s)
+            R.append(jnp.roll(q - 0.5 * s, -1, axis))
+        G = _euler3_flux(L, R, axis)
+        for i in range(5):
+            res[i] = res[i] + G[i] - jnp.roll(G[i], 1, axis)
+    return {nm: (U[i] - 0.08 * res[i]).reshape(-1) for i, nm in enumerate(("rhon", "mxn", "myn", "mzn", "enern"))}
+
+
 def ufv_scatter_step(a):
     phi, vel = jnp.asarray(a["phi"]), jnp.asarray(a["vel"])
     e1, e2 = jnp.asarray(a["e1"]) - 1, jnp.asarray(a["e2"]) - 1
@@ -355,6 +392,6 @@ def mg2d_poisson(a):
     return {"u": cat(u), "f": cat(f), "r": cat(r), "t": cat(t), "nrm": jnp.sum(res * res)[None]}
 
 
-FUNCS = {f.__name__: f for f in (heat3d_step, heat3d_multi, heat1d_multi, wave2d_step, burgers2d_step, swe2d_step, euler2d_step,
+FUNCS = {f.__name__: f for f in (heat3d_step, heat3d_multi, heat1d_multi, wave2d_step, burgers2d_step, swe2d_step, euler2d_step, euler3d_step,
                                  ufv_scatter_step, ufv_gather_step, mlp3, mlp3_push, mpnn_gather, transformer_block, unet2, conv3x3, mg2d_poisson)}
 FUNCS["conv3x3w"] = conv3x3

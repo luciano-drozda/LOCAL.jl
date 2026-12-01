@@ -9,6 +9,7 @@ SZ = {
  "mpnn_gather": ["bench_1e5","bench_1e6"],
  "transformer_block": ["bench_d512_T512","bench_d1024_T1024","bench_d2048_T1024"],
  "unet2": ["bench_c16_n256","bench_c32_n128","bench_c64_n64","bench_c128_n32"],
+ "euler3d_step": ["bench_n128","bench_n192","bench_n256"],
  "mg2d_poisson": ["bench_n511","bench_n1023","bench_n2047"],
  "conv3x3": ["bench_n256_c16","bench_n128_c32","bench_n64_c64","bench_n32_c128"], "conv3x3w": ["bench_n256_c16","bench_n128_c32","bench_n64_c64","bench_n32_c128"],
 }

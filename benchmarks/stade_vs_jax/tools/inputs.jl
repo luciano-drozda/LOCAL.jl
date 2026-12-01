@@ -71,6 +71,9 @@ function bench_sizes(name)
         t["bench_d256_T512_h8"] = (tt = 512, d = 256, nh = 8, dff = 1024); t["bench_d512_T128_h8"] = (tt = 128, d = 512, nh = 8, dff = 2048)
         t["bench_d512_T64_h8"] = (tt = 64, d = 512, nh = 8, dff = 2048); t["bench_d1024_T256_h8"] = (tt = 256, d = 1024, nh = 8, dff = 4096)
         t["bench_d1024_T64_h4"] = (tt = 64, d = 1024, nh = 4, dff = 4096); t["bench_d1024_T128_h4"] = (tt = 128, d = 1024, nh = 4, dff = 4096)
+    elseif name == "euler3d_step"
+        t["small"] = (n = 7,)
+        t["tiny"] = (n = 5,); t["bench_n128"] = (n = 128,); t["bench_n192"] = (n = 192,); t["bench_n256"] = (n = 256,)
     elseif name == "mg2d_poisson"   # nf = interior points per direction (nf + 1 divisible by 128), 8 grids
         t["small"] = (nf = 255, ncyc = 2, npre = 1, npost = 1, ncs = 3)
         t["tiny"] = (nf = 255, ncyc = 1, npre = 1, npost = 1, ncs = 2)
@@ -146,6 +149,11 @@ function bench_inputs(name, size)
         N = sz.n^2
         return Pair{Symbol,Any}[:h => bi_u(rng, N, 0.8, 1.2), :hu => bi_u(rng, N, -0.3, 0.3), :hv => bi_u(rng, N, -0.3, 0.3),
                                 :hn => zeros(N), :hun => zeros(N), :hvn => zeros(N), :n => sz.n]
+    elseif name == "euler3d_step"
+        N = sz.n^3
+        rho = bi_u(rng, N, 0.8, 1.2); u = bi_u(rng, N, -0.3, 0.3); v = bi_u(rng, N, -0.3, 0.3); w = bi_u(rng, N, -0.3, 0.3); p = bi_u(rng, N, 0.8, 1.2)
+        return Pair{Symbol,Any}[:rho => rho, :mx => rho .* u, :my => rho .* v, :mz => rho .* w, :ener => p ./ 0.4 .+ 0.5 .* rho .* (u .^ 2 .+ v .^ 2 .+ w .^ 2),
+                                :rhon => zeros(N), :mxn => zeros(N), :myn => zeros(N), :mzn => zeros(N), :enern => zeros(N), :n => sz.n]
     elseif name == "euler2d_step"
         N = sz.n^2
         rho = bi_u(rng, N, 0.8, 1.2); u = bi_u(rng, N, -0.3, 0.3); v = bi_u(rng, N, -0.3, 0.3); p = bi_u(rng, N, 0.8, 1.2)
