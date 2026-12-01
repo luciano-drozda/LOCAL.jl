@@ -1,0 +1,15 @@
+{
+ "stade_commit": "0d7d5fa588ab9917dbe30d25b9b342d22b2578fb",
+ "stade_dirty": false,
+ "kit_hash": "94ae6c4216264a47",
+ "built_utc": "2026-12-01T18:33:16Z",
+ "phases": [
+  "time",
+  "mem_primal",
+  "mem_adjoint"
+ ],
+ "kernels": [
+  "euler3d_step"
+ ],
+ "limit_min": 110
+}

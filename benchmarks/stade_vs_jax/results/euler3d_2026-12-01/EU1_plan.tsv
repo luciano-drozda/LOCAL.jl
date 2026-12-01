@@ -1,0 +1,5 @@
+stade	S	euler3d_step	-	time,mem_primal,mem_adjoint
+stade	T	euler3d_step	-	time,mem_adjoint
+jax	J32	euler3d_step	bench_n128	time,mem_primal,mem_adjoint,diag_primal,diag_adjoint
+jax	J32	euler3d_step	bench_n192	time,mem_primal,mem_adjoint,diag_primal,diag_adjoint
+jax	J32	euler3d_step	bench_n256	time,mem_primal,mem_adjoint,diag_primal,diag_adjoint
