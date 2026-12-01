@@ -1,0 +1,15 @@
+{
+ "stade_commit": "f54e43851f062b4bb130631e0afdeb18692ea79d",
+ "stade_dirty": true,
+ "kit_hash": "17ce72b2542dbc70",
+ "built_utc": "2026-12-01T16:23:57Z",
+ "phases": [
+  "time",
+  "mem_primal",
+  "mem_adjoint"
+ ],
+ "kernels": [
+  "mg2d_poisson"
+ ],
+ "limit_min": 100
+}

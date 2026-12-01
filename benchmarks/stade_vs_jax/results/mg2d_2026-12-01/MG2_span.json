@@ -1,0 +1,194 @@
+{
+ "stade/T/mg2d_poisson/bench_n511/primal": {
+  "operations_per_call": 287,
+  "span_s": [
+   0.004048409,
+   0.002456872,
+   0.002442633
+  ],
+  "busy_s": [
+   0.0007144520000000001,
+   0.000712536,
+   0.0007114500000000001
+  ],
+  "span_median_s": 0.002456872,
+  "busy_median_s": 0.000712536,
+  "capture": "range"
+ },
+ "stade/T/mg2d_poisson/bench_n511/adjoint": {
+  "operations_per_call": 573,
+  "span_s": [
+   0.005998979000000001,
+   0.0047197590000000005,
+   0.005276778
+  ],
+  "busy_s": [
+   0.001705939,
+   0.0017045250000000001,
+   0.0017041220000000002
+  ],
+  "span_median_s": 0.005276778,
+  "busy_median_s": 0.0017045250000000001,
+  "capture": "range"
+ },
+ "stade/T/mg2d_poisson/bench_n1023/primal": {
+  "operations_per_call": 287,
+  "span_s": [
+   0.003486046,
+   0.002437032,
+   0.0024099290000000003
+  ],
+  "busy_s": [
+   0.0012288820000000002,
+   0.0012296190000000002,
+   0.001229295
+  ],
+  "span_median_s": 0.002437032,
+  "busy_median_s": 0.001229295,
+  "capture": "range"
+ },
+ "stade/T/mg2d_poisson/bench_n1023/adjoint": {
+  "operations_per_call": 573,
+  "span_s": [
+   0.006330883000000001,
+   0.005794888000000001,
+   0.005740585
+  ],
+  "busy_s": [
+   0.004228722,
+   0.004233968,
+   0.004220525
+  ],
+  "span_median_s": 0.005794888000000001,
+  "busy_median_s": 0.004228722,
+  "capture": "range"
+ },
+ "stade/T/mg2d_poisson/bench_n2047/primal": {
+  "operations_per_call": 287,
+  "span_s": [
+   0.003571879,
+   0.0032635610000000003,
+   0.003248969
+  ],
+  "busy_s": [
+   0.0028446810000000004,
+   0.0028425100000000003,
+   0.0028462860000000004
+  ],
+  "span_median_s": 0.0032635610000000003,
+  "busy_median_s": 0.0028446810000000004,
+  "capture": "range"
+ },
+ "stade/T/mg2d_poisson/bench_n2047/adjoint": {
+  "operations_per_call": 573,
+  "span_s": [
+   0.01528172,
+   0.014621092,
+   0.014642307
+  ],
+  "busy_s": [
+   0.013988914000000002,
+   0.013973146,
+   0.013986099
+  ],
+  "span_median_s": 0.014642307,
+  "busy_median_s": 0.013986099,
+  "capture": "range"
+ },
+ "jax/J32/mg2d_poisson/bench_n511/primal": {
+  "operations_per_call": 259,
+  "span_s": [
+   0.001070612,
+   0.001071604,
+   0.0010701320000000001
+  ],
+  "busy_s": [
+   0.000950849,
+   0.0009525250000000001,
+   0.000951069
+  ],
+  "span_median_s": 0.001070612,
+  "busy_median_s": 0.000951069,
+  "capture": "range"
+ },
+ "jax/J32/mg2d_poisson/bench_n511/adjoint": {
+  "operations_per_call": 333,
+  "span_s": [
+   0.0028869190000000004,
+   0.002892167,
+   0.002885896
+  ],
+  "busy_s": [
+   0.0027393390000000004,
+   0.002744189,
+   0.002738383
+  ],
+  "span_median_s": 0.0028869190000000004,
+  "busy_median_s": 0.0027393390000000004,
+  "capture": "range"
+ },
+ "jax/J32/mg2d_poisson/bench_n1023/primal": {
+  "operations_per_call": 277,
+  "span_s": [
+   0.0015010090000000002,
+   0.0015018100000000001,
+   0.001501841
+  ],
+  "busy_s": [
+   0.001372332,
+   0.00137362,
+   0.001372815
+  ],
+  "span_median_s": 0.0015018100000000001,
+  "busy_median_s": 0.001372815,
+  "capture": "range"
+ },
+ "jax/J32/mg2d_poisson/bench_n1023/adjoint": {
+  "operations_per_call": 360,
+  "span_s": [
+   0.0029960670000000003,
+   0.0030046440000000003,
+   0.0030056680000000004
+  ],
+  "busy_s": [
+   0.0028360010000000003,
+   0.0028441530000000003,
+   0.0028453130000000004
+  ],
+  "span_median_s": 0.0030046440000000003,
+  "busy_median_s": 0.0028441530000000003,
+  "capture": "range"
+ },
+ "jax/J32/mg2d_poisson/bench_n2047/primal": {
+  "operations_per_call": 293,
+  "span_s": [
+   0.003176962,
+   0.003178563,
+   0.003178306
+  ],
+  "busy_s": [
+   0.0030499190000000003,
+   0.0030520490000000003,
+   0.003051195
+  ],
+  "span_median_s": 0.003178306,
+  "busy_median_s": 0.003051195,
+  "capture": "range"
+ },
+ "jax/J32/mg2d_poisson/bench_n2047/adjoint": {
+  "operations_per_call": 386,
+  "span_s": [
+   0.007076574,
+   0.007077918000000001,
+   0.007067038
+  ],
+  "busy_s": [
+   0.006903907000000001,
+   0.006905405000000001,
+   0.006894143
+  ],
+  "span_median_s": 0.007076574,
+  "busy_median_s": 0.006903907000000001,
+  "capture": "range"
+ }
+}
