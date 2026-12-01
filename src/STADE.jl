@@ -16549,10 +16549,10 @@ function cgen_cublas_plan(d, minwork::Int)
 end
 
 # The plan of a forward product whose sums go to a zero scratch array `scratch` at (t - 1) * N + o (descriptor `d` of cgen_contraction_kernel): the gemm adds the products into it.
-function cgen_cublas_forward_plan(d, scratch::Symbol, minwork::Int; beta::Float64 = 1.0, batched::Bool = cgen_cublas_batched())
+function cgen_cublas_forward_plan(d, scratch::Symbol, minwork::Int; beta::Float64 = 1.0, batched::Bool = cgen_cublas_batched(), prec::Type = Float64)
     (get(d, :accs, nothing) === nothing && get(d, :terms, nothing) === nothing && !get(d, :convk, false)) || return nothing
     isempty(get(d, :colpre, Any[])) || return nothing
-    get(d, :batchvar, nothing) === nothing || return batched ? cgen_cublas_batched_plan(d, scratch, minwork; beta) : nothing
+    get(d, :batchvar, nothing) === nothing || return batched ? cgen_cublas_batched_plan(d, scratch, minwork; beta, prec) : nothing
     get(d, :headcol, false) && return nothing
     (hasproperty(d.A, :idx) && !hasproperty(d.A, :segs) && !hasproperty(d.B, :segs) && d.rowbase == 1 && d.colbase == 1) || return nothing
     u, cv, v = d.rowvar, d.colvar, d.kvar
@@ -16584,10 +16584,13 @@ function cgen_cublas_operand_batched(arr::Symbol, off, rows, cols, sr, sc, sb, n
     return (ptr = Expr(:call, :pointer, arr, off), ld = ld, tr = tr, stride = sb, cond = cond)
 end
 
-# The plan of a batched forward product (the descriptor has a batch variable, for example the heads of an attention): one cublasDgemmStridedBatched call that writes the sums
+# The plan of a batched forward product (the descriptor has a batch variable, for example the heads of an attention): one strided-batched gemm call (the routine of `prec`) that writes the sums
 # into the zero or undefined scratch array `scratch` at the flat index of the output element. The call is raw, as the matrices of the heads are slices of a larger matrix
 # (leading dimension d3, stride dh) that a three-dimensional array cannot describe.
-function cgen_cublas_batched_plan(d, scratch::Symbol, minwork::Int; beta::Float64 = 1.0)
+function cgen_cublas_batched_plan(d, scratch::Symbol, minwork::Int; beta::Float64 = 1.0, prec::Type = Float64)
+    # a precision without a strided-batched routine keeps the tiled kernel
+    rname = prec === Float64 ? :cublasDgemmStridedBatched : prec === Float32 ? :cublasSgemmStridedBatched : nothing
+    rname === nothing && return nothing
     (hasproperty(d.A, :idx) && !hasproperty(d.A, :segs) && !hasproperty(d.B, :segs) && d.rowbase == 1) || return nothing
     headcol = get(d, :headcol, false)
     (headcol || d.colbase == 1) || return nothing
@@ -16626,7 +16629,7 @@ function cgen_cublas_batched_plan(d, scratch::Symbol, minwork::Int; beta::Float6
     (oa === nothing || ob === nothing || oc === nothing) && return nothing
     cb(x) = Expr(:., Expr(:., :CUDA, QuoteNode(:CUBLAS)), QuoteNode(x))
     op(t) = cb(t ? :CUBLAS_OP_T : :CUBLAS_OP_N)
-    fn = cb(:cublasDgemmStridedBatched)
+    fn = cb(rname)
     handle = Expr(:call, cb(:handle))
     # the column-major product of the call: C(m x n) = op(A) op(B); with a row-major output the call computes the transpose, which swaps the operands
     first, second = swap ? (ob, oa) : (oa, ob)
@@ -16644,7 +16647,7 @@ function cgen_cublas_batched_plan(d, scratch::Symbol, minwork::Int; beta::Float6
 end
 
 # The stage of an adjoint kernel (built with the sum of the products alone)
-cgen_cublas_stage_plan(fst, minwork::Int; batched::Bool = cgen_cublas_batched()) = (fst.pure && length(fst.scratch) == 1) ? cgen_cublas_forward_plan(fst.desc, fst.scratch[1], minwork; batched) : nothing
+cgen_cublas_stage_plan(fst, minwork::Int; batched::Bool = cgen_cublas_batched(), prec::Type = Float64) = (fst.pure && length(fst.scratch) == 1) ? cgen_cublas_forward_plan(fst.desc, fst.scratch[1], minwork; batched, prec) : nothing
 
 # The plain kernel of a forward product with the loop replaced by `acc = acc + scratch[idx]`: the sum of the products comes from a gemm. One loop, one sum of one product.
 function cgen_cublas_forward(kdef, scratch::Symbol)
@@ -16701,7 +16704,7 @@ cgen_keep_forward() = get(ENV, "STADE_KEEP_FORWARD", "0") == "1"
 function cgen_cublas_signature(plan, scratch::Symbol)
     sub(e) = e === scratch ? :__SC : (e isa Expr ? Expr(e.head, Any[sub(x) for x in e.args]...) : e)
     c = plan.call
-    # gemm!: beta is the seventh element. cublasDgemmStridedBatched: beta is the fifteenth.
+    # gemm!: beta is the seventh element. The strided-batched gemm: beta is the fifteenth.
     (c isa Expr && c.head === :call && length(c.args) in (8, 19)) || return nothing
     bpos = length(c.args) == 8 ? 7 : 15
     return sub(Expr(:call, Any[c.args[i] for i in eachindex(c.args) if i != bpos]...))
@@ -16710,7 +16713,7 @@ end
 # Adds the contraction twin of every kernel that has one and wraps the launch statement: the twin when its condition holds, the statement as it was otherwise.
 # A forward product gets one tiled kernel. An adjoint product gets a kernel that stores the seeds in a scratch array (allocated by the host function) and one
 # tiled kernel per atomic statement.
-function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin::Int = cgen_contraction_min(), cublas::Int = 0, keep_forward::Bool = cgen_keep_forward(), cublas_batched::Bool = cgen_cublas_batched(), conv_gather::Bool = cgen_conv_gather())
+function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin::Int = cgen_contraction_min(), cublas::Int = 0, keep_forward::Bool = cgen_keep_forward(), cublas_batched::Bool = cgen_cublas_batched(), conv_gather::Bool = cgen_conv_gather(), prec::Type = Float64)
     fwd = Dict{Symbol,Any}()
     nar = Dict{Symbol,Any}()
     rows = Dict{Symbol,Any}()
@@ -16727,7 +16730,7 @@ function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin
             if cublas > 0 && get(d, :accs, nothing) === nothing
                 sc = Symbol("__cfs_", nm)
                 kf = cgen_cublas_forward(k, sc)
-                cpf = kf === nothing ? nothing : cgen_cublas_forward_plan(d, sc, cublas; beta = 0.0, batched = cublas_batched)
+                cpf = kf === nothing ? nothing : cgen_cublas_forward_plan(d, sc, cublas; beta = 0.0, batched = cublas_batched, prec)
                 cpf === nothing || (fcub[nm] = (kdef = kf.kdef, name = kf.name, plan = cpf, scratch = sc, size = get(d, :batchvar, nothing) === nothing ? Expr(:call, :*, d.Mh, d.Nh) : Expr(:call, :*, Expr(:call, :*, d.Mh, d.Nh), d.Bh)))
             end
             # a single sum of an output 16 to 32 wide: a tile of 16 or 32 columns (a 64-wide tile wastes 50 to 75 percent of its products)
@@ -16764,7 +16767,7 @@ function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin
         end
         for (nm, A) in adj
             (A.a.fstage === nothing || !once(nm) || length(A.a.fstage.scratch) != 1) && continue
-            sp = cgen_cublas_stage_plan(A.a.fstage, cublas; batched = cublas_batched)
+            sp = cgen_cublas_stage_plan(A.a.fstage, cublas; batched = cublas_batched, prec)
             sp === nothing && continue
             asig[nm] = cgen_cublas_signature(sp, A.a.fstage.scratch[1])
         end
@@ -16846,7 +16849,7 @@ function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin
                         # the probe stands in an operand array for each scratch array: the same element type and rank
                         fprobe = Expr(:call, A.fs.name, plain.args[2:end]..., (A.a.fstage.desc.A.arr for _ in fsc)...)
                         push!(cans, A.fs.can); push!(fitl, fits(A.fs, fprobe))
-                        sp = cublas > 0 ? cgen_cublas_stage_plan(A.a.fstage, cublas; batched = cublas_batched) : nothing
+                        sp = cublas > 0 ? cgen_cublas_stage_plan(A.a.fstage, cublas; batched = cublas_batched, prec) : nothing
                         stage = sp === nothing ? tiled(A.fs, fcall) : emit_if(sp.cond, Any[sp.call], Any[tiled(A.fs, fcall)])
                         if kept
                             # the forward gemm of the same product ran: its scratch array is the sum of the products, no zero fill and no second gemm
@@ -22066,7 +22069,7 @@ function stade_gpu(expr::Expr, backend; precision::Union{Nothing, Type{<:Abstrac
     backend.kernel_tag == "cuda" && skip_empty && ((host, kernels, empty_launches) = cgen_skip_empty(host, kernels, backend))
     fresh = Symbol[]
     backend.kernel_tag == "cuda" && fresh_gradient && ((host, kernels, fresh) = cgen_fresh_gradient(host, kernels, backend))
-    backend.kernel_tag == "cuda" && contraction >= 1 && ((host, kernels) = cgen_contraction_apply(host, kernels, backend; cmin = Int(contraction), cublas = Int(cublas), keep_forward, cublas_batched, conv_gather = conv_gather && p === Float64))
+    backend.kernel_tag == "cuda" && contraction >= 1 && ((host, kernels) = cgen_contraction_apply(host, kernels, backend; cmin = Int(contraction), cublas = Int(cublas), keep_forward, cublas_batched, conv_gather = conv_gather && p === Float64, prec = p))
     backend.kernel_tag == "cuda" && split_reduce >= 2 && ((host, kernels) = cgen_split_apply(host, kernels, Int(split_reduce), backend; min_inner = Int(split_min_inner), max_out = Int(split_max_out), gather = Int(split_gather), fallback = Int(split_fallback), coalesce = split_coalesce))
     backend.kernel_tag == "cuda" && row_block >= 1 && ((host, kernels) = cgen_rowblock_apply(host, kernels, backend; minN = Int(row_block)))
     backend.kernel_tag == "cuda" && col_block >= 1 && ((host, kernels) = cgen_colblock_apply(host, kernels, backend; minN = Int(col_block)))
