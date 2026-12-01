@@ -21,7 +21,7 @@ The benchmark has run on a V100 (krakengpu1) since 2026-11-26. The newest full t
 | `profile_2026-11-30` | Counters (ncu) and kernel tables (nsys) of the dense kernels: why mlp3, transformer_block and unet2 Float32 are slower than JAX (PROF10.md). |
 | `winograd_2026-11-30` | Single-layer test of a Winograd form of the 3x3 convolution in STADE Float32 against the direct form and JAX: slower, so no full network (WINO1.md). |
 
-## Known limits (2026-11-30)
+## Known limits (2026-12-01)
 
 STADE is not at JAX speed everywhere. This is the state of the measurements. Sources: `results/memory_2026-11-29/time_v3/REPORT.md`, `results/zfill_2026-11-29/`, `results/profile_2026-11-30/PROF10.md` and `results/winograd_2026-11-30/WINO1.md`.
 
@@ -31,10 +31,10 @@ STADE is not at JAX speed everywhere. This is the state of the measurements. Sou
 | Adjoint runtime | Geometric mean 0.83 (config C) and 0.65 (best config) over 41 cases. STADE is slower in 18 cases (C) and in 11 cases (best). |
 | Memory | No case of the adjoint is above 1.005 of the JAX footprint, after the two corrections of `LIVE.md` and `STADE12.md`. |
 
-Three gaps stay open. Each has a measured cause. None has a fix in STADE.
+Three gaps stay open. None has a fix in STADE. The evidence for each is below, with what is not measured.
 
 1. mlp3 adjoint. Gap 1.05, 1.34 and 1.08 (config A) and 1.20, 1.58 and 1.49 (config C) at n = 1024, 2048 and 5120. The layer kernel launches n/32 blocks, so it fills 0.1, 0.2 and 0.5 waves of the SMs. A fix changes the block mapping of the generator.
-2. transformer_block adjoint (config A). The matrix products take the same time as in JAX. The other kernels take 5.6 ms against 2.4 ms. Most of them are tiled contraction kernels of STADE (the attention products). They run at 23 to 59 % of the DRAM peak with 12 to 25 % occupancy. The registers (96 to 136 for each thread) set the occupancy, not the shared memory. A register cap that raises the occupancy to 37 to 50 % makes the adjoint 1.11 to 1.40 times slower (`results/profile_2026-11-30/PROF10.md`, section 9), so the occupancy is not the limit. The best opt-in config Q (batched cuBLAS products) is at 1.02 of the JAX time at d1024_T1024 (`results/plan_2026-11-28/BATCH1.md`).
+2. transformer_block adjoint (config A). The matrix products take the same time as in JAX. The other kernels take 5.6 ms against 2.4 ms. Most of them are tiled contraction kernels of STADE (the attention products). They run at 23 to 59 % of the DRAM peak with 12 to 25 % occupancy. The registers (96 to 136 for each thread) set the occupancy, not the shared memory. A register cap that raises the occupancy to 37 to 50 % makes the adjoint 1.11 to 1.40 times slower (`results/profile_2026-11-30/PROF10.md`, section 9), so the occupancy is not the limit. The best opt-in config Q (batched cuBLAS products) is at 1.02 of the JAX time at d1024_T1024 (`results/plan_2026-11-28/BATCH1.md`). Status: recorded as a known limit of config A and config C, and the investigation is closed. What limits the contraction kernels is not measured (no stall reasons, no local-memory use). A different kernel design is not tested.
 3. unet2 Float32 adjoint. 3.8 to 4.1 times the JAX time. JAX calls cuDNN. STADE runs 50 generated kernels. A fix is a library convolution.
    A Winograd form of the 3x3 convolution (`kernels/nn/conv3x3w.jl`) was tried and does not close this gap. For one layer, the STADE adjoint is 1.3 to 4.4 times slower than the direct form and 4.9 to 7.5 times slower than JAX (`results/winograd_2026-11-30/WINO1.md`). The profile shows that the 16 small products stay in the STADE contraction kernels (about 80 GFLOP/s) at the default `cublas` threshold. With the threshold lowered to 1 (config U), the GPU time at n128_c32 is 0.79 ms, still above the direct form (0.67 ms), and the wall time is 1.70 ms. Do not try it again with the present STADE.
 

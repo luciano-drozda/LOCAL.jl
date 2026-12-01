@@ -100,7 +100,7 @@ The cause is an algorithm difference: JAX uses a library with a Winograd path fo
 
 1. Option 1 of `../zfill_2026-11-29/STADE12.md` (the generator does not zero an output-only cotangent). My recommendation is unchanged: do not approve it now.
 2. mlp3: more parallelism for the layer kernel at n of 2048 and below (section 3). This changes the block mapping of the generator. It is the only change here that I can link to a measured cause for a gap above 1.3.
-3. transformer_block: the occupancy limit is measured (section 8): the registers. A hand test with a register cap (section 9) shows that more occupancy does not make the kernels faster. I do not recommend a generator change that only lowers the register count.
+3. transformer_block: the occupancy limit is measured (section 8): the registers. A hand test with a register cap (section 9) shows that more occupancy does not make the kernels faster. I do not recommend a generator change that only lowers the register count. Recorded on 2026-12-01 as a known limit of config A and config C in `README.md`. The investigation of the transformer is closed.
 4. unet2 Float32: library convolution (section 5).
 
 ## 8. Update: registers and shared memory of the attention kernels (job NCU5)
