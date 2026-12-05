@@ -298,6 +298,49 @@ function fpv_converged_unit_checks(say)
     say(all(x -> x.array !== :w, M.cands) && any(x -> x.array === :wo, M.cands), "converged state: `w` (read between two writes) is not a candidate, `wo` is (got $([x.array for x in M.cands]))")
 end
 
+# The refusals a user meets first, pinned as they are today (reproducer of a bug report: two linear solves in one kernel, and a solve that nests three loops).
+# Each expectation is the current behavior of the whitelist rule, not a proof that it must stay: a change that lifts a limit must change the line here on purpose.
+#   monolithic   solve 1, a right-hand side that reads the first guess `p`, solve 2: the unrolled reverse (the entry value of `p` is read before solve 2 overwrites it)
+#   part_solve1, part_solve2   each solve as its own root: the fixed-point reverse
+#   part_rhs     no counted-guard loop: the unrolled reverse and no log line
+#   deep_nest    one solve whose body nests three loops (levels, sweeps, points): the unrolled reverse, "deeper than 2"
+function fpv_repro_kernels()
+    solve1 = "    rn = 1.0\n    for k1 = 1:maxit\n        if rn > tol\n            rn = 0.0\n            for i = 2:n + 1\n                un = (f[i] + u[i - 1] + u[i + 1]) / (a[1] + 2.0)\n" *
+             "                rn = rn + (un - u[i]) * (un - u[i])\n                u[i] = un\n            end\n        end\n    end\n"
+    solve2 = "    rm = 1.0\n    for k2 = 1:maxit\n        if rm > tol\n            rm = 0.0\n            for j = 2:n + 1\n                pn = (g[j] + p[j - 1] + p[j + 1]) / 2.0\n" *
+             "                rm = rm + (pn - p[j]) * (pn - p[j])\n                p[j] = pn\n            end\n        end\n    end\n"
+    rhs = "    for i2 = 2:n + 1\n        g[i2] = u[i2 + 1] - u[i2 - 1] + p[i2] * u[i2]\n    end\n"
+    deep = "    rn = 1.0\n    for k1 = 1:maxit\n        if rn > tol\n            rn = 0.0\n            for l = 1:nl\n                for s = 1:ns\n                    for i = 2:n + 1\n" *
+           "                        un = (f[i] + u[i - 1] + u[i + 1]) / (a[1] + 2.0)\n                        rn = rn + (un - u[i]) * (un - u[i])\n                        u[i] = un\n" *
+           "                    end\n                end\n            end\n        end\n    end\n"
+    fn(name, args, body) = "function $name($args)\n$body    return nothing\nend\n"
+    return Any[("monolithic", fn("monolithic", "a, f, u, p, g, tol, n, maxit", solve1 * rhs * solve2), "before a solve loop overwrites it"),
+               ("part_solve1", fn("part_solve1", "a, f, u, tol, n, maxit", solve1), ""),
+               ("part_solve2", fn("part_solve2", "g, p, tol, n, maxit", solve2), ""),
+               ("part_rhs", fn("part_rhs", "u, p, g, n", rhs), "no counted-guard loop"),
+               ("deep_nest", fn("deep_nest", "a, f, u, tol, n, nl, ns, maxit", deep), "deeper than 2")]
+end
+
+function fpv_repro_checks(say)
+    for (nm, src, frag) in fpv_repro_kernels()
+        pr = Meta.parse(src); k = STADE.parse_kernel(pr)
+        f = STADE.agen_fp_detect(pr, k.sig.kinds)
+        r = fpv_logged(() -> STADE.stade_adjoint(pr; keep_push_pop = false))
+        if nm in ("part_solve1", "part_solve2")
+            say(length(f) == 1 && isempty(STADE.agen_fp_refusal(f[1])), "repro $nm: one solve loop, no refusal reason (got $(length(f)) loops)")
+            say(fpv_has_fp_info(r.value) && occursin("takes the fixed-point reverse", r.log), "repro $nm: the fixed-point reverse (got: $(first(r.log, 140)))")
+        elseif nm == "part_rhs"
+            say(isempty(f), "repro $nm: no counted-guard loop is detected (got $(length(f)))")
+            say(!fpv_has_fp_info(r.value) && isempty(r.log), "repro $nm: the unrolled reverse and no log line (got: $(first(r.log, 140)))")
+        else
+            why = vcat(String[], [STADE.agen_fp_refusal(d) for d in f]...)
+            say(any(w -> occursin(frag, w), why), "repro $nm: the rule refuses with `$frag` (got: $(isempty(why) ? "accepted" : join(why, " | ")))")
+            say(!fpv_has_fp_info(r.value) && occursin("keeps its unrolled reverse", r.log) && occursin(frag, r.log), "repro $nm: the unrolled reverse and the log gives the reason (got: $(first(r.log, 160)))")
+        end
+    end
+    return nothing
+end
+
 function fpv_unit_checks(say)
     root = @__DIR__
     fpv_converged_unit_checks(say)
@@ -452,6 +495,7 @@ function validate_fixedpoint(; verbose = true, only = String[], sabotage = false
     say(ok, msg) = (checks += 1; ok || (bad += 1; verbose && println("NOT OK ", msg)))
     fpv_unit_checks(say)
     fpv_dispatch_checks(say)
+    fpv_repro_checks(say)
     for (dir, name, pins, floats, gs, prep) in fpv_cases()
         isempty(only) || name in only || continue
         fpv_case_checks(say, name, reg -> fpv_run(dir, name, pins, floats, gs, prep, reg; fd = reg === :converged), verbose)
@@ -510,6 +554,8 @@ function validate_fixedpoint(; verbose = true, only = String[], sabotage = false
             ("an if in the body is not a reason", "    f.inner_if && push!(why,", "    false && push!(why,", ["fp_scalar_cos"]),
             ("a literal tolerance is not a reason", "    f.literal_tol && push!(why,", "    false && push!(why,", ["fp_scalar_cos"]),
             ("deep nesting is not a reason", "    f.depth > 2 && push!(why,", "    f.depth > 99 && push!(why,", ["fp_scalar_cos"]),
+            ("the entry-value rule is not a reason", "    isempty(det.stale) || push!(why, ", "    true || push!(why, ", ["fp_scalar_cos"]),
+            ("a nest of depth 3 is accepted", "    f.depth > 2 && push!(why,", "    f.depth > 3 && push!(why,", ["fp_scalar_cos"]),
             ("every call is validated", "agen_fp_validated_calls() = Set{Symbol}([:div, :mod, :sin, :cos, :tanh])", "agen_fp_validated_calls() = Set{Symbol}([:div, :mod, :sin, :cos, :tanh, :sqrt, :abs])", ["fp_scalar_cos"]),
             ("a scalar assigned from a reduction is not one", "        isempty(intersect(rsyms, red)) || push!(red, e.args[1])\n", "", ["fp_scalar_cos"]),
             ("stade_adjoint does not choose the fixed-point reverse", "    fp === nothing || return fp\n", "    fp === nothing || nothing\n", ["fp_scalar_cos"]),
