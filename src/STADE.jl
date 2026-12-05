@@ -20569,6 +20569,31 @@ function agen_fp_scan!(e, d::Int, inloop::Bool, red::Set{Symbol}, calls::Set{Sym
     return nothing
 end
 
+# a loop of the body whose header reads a scalar that the body assigns (`m = n`, then `for i = 2:m + 1`, then `m = m - 1`): the sizes of the tape then come from tier-B tables
+# indexed by the iteration counter of the solve loop, and the one-slot tape cuts them to one entry
+function agen_fp_bound_assigned(th)
+    asg = Set{Symbol}()
+    function collect!(e)
+        e isa Expr || return nothing
+        e.head === :(=) && e.args[1] isa Symbol && push!(asg, e.args[1])
+        foreach(collect!, e.args)
+        return nothing
+    end
+    collect!(th)
+    hit = Ref(false)
+    function walk!(e)
+        e isa Expr || return nothing
+        if e.head === :for && e.args[1] isa Expr && e.args[1].head === :(=)
+            hs = Set{Symbol}(); agen_split_syms!(e.args[1].args[2], hs)
+            isempty(intersect(hs, asg)) || (hit[] = true)
+        end
+        foreach(walk!, e.args)
+        return nothing
+    end
+    walk!(th)
+    return hit[]
+end
+
 function agen_fp_divides_by!(e, red::Set{Symbol}, hit::Ref{Bool})
     e isa Expr || return nothing
     if e.head === :call && e.args[1] === :/ && length(e.args) == 3
@@ -20592,7 +20617,7 @@ function agen_fp_features(det)
     end
     hit = Ref(false); agen_fp_divides_by!(th, red, hit)
     used = Set{Symbol}(); agen_split_syms!(th, used)
-    return (depth = depth[], inner_if = inner_if[], div_by_reduction = hit[], literal_tol = det.tol isa Number, calls = calls, cap_in_body = det.hi isa Symbol && det.hi in used)
+    return (depth = depth[], inner_if = inner_if[], div_by_reduction = hit[], literal_tol = det.tol isa Number, calls = calls, cap_in_body = det.hi isa Symbol && det.hi in used, bound_assigned = agen_fp_bound_assigned(th))
 end
 
 # ---- the enclosing nest of a solve loop ----
@@ -20707,6 +20732,7 @@ function agen_fp_refusal(det)
     why = String[]
     f.div_by_reduction && push!(why, "the body divides by a value computed from a reduction (a Krylov or normalised iteration has no validated case)")
     f.depth > 2 && push!(why, "the body nests loops deeper than 2")
+    f.bound_assigned && push!(why, "a loop bound is assigned inside the body (the one-slot tape cannot size the tables of such a bound: assign the bound once before the solve loop)")
     f.inner_if && push!(why, "the body holds an if")
     f.literal_tol && push!(why, "the tolerance is a literal")
     f.cap_in_body && push!(why, "the body reads the loop's cap `$(det.hi)` (the one-slot tape sizes every stack by the cap, an inner bound that uses it would be sized wrongly)")

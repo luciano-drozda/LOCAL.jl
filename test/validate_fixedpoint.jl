@@ -341,6 +341,42 @@ function fpv_repro_checks(say)
     return nothing
 end
 
+# A loop bound that the solve body assigns (`m = n`, `for i = 2:m + 1`, `m = m - 1`) is refused: the generated initstacks of the one-slot tape cut the tier-B prefix tables to one
+# entry and wrote one entry per iteration (BoundsError at run time). The bound assigned before the solve loop, or in a loop that encloses it, is the accepted form.
+function fpv_bound_kernels()
+    upd = "un = (f[i] + u[i - 1] + u[i + 1]) / (a[1] + 2.0)\n                rn = rn + (un - u[i]) * (un - u[i])\n                u[i] = un"
+    solve(inner) = "    rn = 1.0\n    for k1 = 1:maxit\n        if rn > tol\n            rn = 0.0\n$inner\n        end\n    end\n"
+    fn(name, args, body) = "function $name($args)\n$body    return nothing\nend\n"
+    solve2 = "    rm = 1.0\n    for k2 = 1:maxit\n        if rm > tol\n            rm = 0.0\n            m = n\n            for l = 1:nl\n                for j = 2:m + 1\n" *
+             "                    pn = (g[j] + p[j - 1] + p[j + 1]) / 2.0\n                    rm = rm + (pn - p[j]) * (pn - p[j])\n                    p[j] = pn\n                end\n                m = m - 1\n            end\n        end\n    end\n"
+    return Any[("bd_reassigned", fn("bd_reassigned", "a, f, u, tol, n, nl, maxit", solve("m = n\nfor l = 1:nl\nfor i = 2:m + 1\n$upd\nend\nm = m - 1\nend")), false),
+               ("bd_halved", fn("bd_halved", "a, f, u, tol, n, nl, maxit", solve("m = n\nfor l = 1:nl\nfor i = 2:m + 1\n$upd\nend\nm = div(m, 2)\nend")), false),
+               ("bd_past_zero", fn("bd_past_zero", "a, f, u, tol, n, nl, maxit", solve("m = n\nfor l = 1:nl\nfor i = 2:m + 1\n$upd\nend\nm = m - 5\nend")), false),
+               ("bd_assigned_once", fn("bd_assigned_once", "a, f, u, tol, n, nl, maxit", solve("m = n + 0\nfor l = 1:nl\nfor i = 2:m + 1\n$upd\nend\nend")), false),
+               ("bd_second_solve", fn("bd_second_solve", "a, f, u, p, g, tol, n, nl, maxit", solve("for i = 2:n + 1\n$upd\nend") * solve2), false),
+               ("bd_before_solve", fn("bd_before_solve", "a, f, u, tol, n, maxit", "    m = n\n" * solve("for i = 2:m + 1\n$upd\nend")), true),
+               ("bd_enclosing", fn("bd_enclosing", "a, f, u, tol, n, nt, maxit", "    for t = 1:nt\n        m = n - t\n" * replace(solve("for i = 2:m + 1\n$upd\nend"), "\n" => "\n    ") * "    end\n"), true)]
+end
+
+function fpv_bound_checks(say, verbose)
+    for (nm, src, ok) in fpv_bound_kernels()
+        pr = Meta.parse(src); k = STADE.parse_kernel(pr)
+        f = STADE.agen_fp_detect(pr, k.sig.kinds)
+        why = vcat(String[], [STADE.agen_fp_refusal(d) for d in f]...)
+        r = fpv_logged(() -> STADE.stade_adjoint(pr; keep_push_pop = false))
+        if ok
+            say(!isempty(f) && isempty(why) && fpv_has_fp_info(r.value), "bound $nm: the fixed-point reverse (got: $(isempty(why) ? "accepted" : join(why, " | ")))")
+            args = Set(k.sig.args)
+            pins = Dict(kk => v for (kk, v) in Dict(:n => 6, :maxit => 800, :nt => 2) if kk in args)
+            fpv_case_checks(say, nm, reg -> fpv_run_expr(pr, pins, Dict(:tol => 1e-30), 8, v -> (v[:a] .= 1.0), reg; fd = reg === :converged), verbose)
+        else
+            say(any(w -> occursin("a loop bound is assigned inside the body", w), why), "bound $nm: the rule refuses with `a loop bound is assigned inside the body` (got: $(isempty(why) ? "accepted" : join(why, " | ")))")
+            say(!fpv_has_fp_info(r.value) && occursin("keeps its unrolled reverse", r.log) && occursin("a loop bound is assigned inside the body", r.log), "bound $nm: the unrolled reverse and the log gives the reason (got: $(first(r.log, 140)))")
+        end
+    end
+    return nothing
+end
+
 function fpv_unit_checks(say)
     root = @__DIR__
     fpv_converged_unit_checks(say)
@@ -496,6 +532,7 @@ function validate_fixedpoint(; verbose = true, only = String[], sabotage = false
     fpv_unit_checks(say)
     fpv_dispatch_checks(say)
     fpv_repro_checks(say)
+    fpv_bound_checks(say, verbose)
     for (dir, name, pins, floats, gs, prep) in fpv_cases()
         isempty(only) || name in only || continue
         fpv_case_checks(say, name, reg -> fpv_run(dir, name, pins, floats, gs, prep, reg; fd = reg === :converged), verbose)
@@ -556,6 +593,7 @@ function validate_fixedpoint(; verbose = true, only = String[], sabotage = false
             ("deep nesting is not a reason", "    f.depth > 2 && push!(why,", "    f.depth > 99 && push!(why,", ["fp_scalar_cos"]),
             ("the entry-value rule is not a reason", "    isempty(det.stale) || push!(why, ", "    true || push!(why, ", ["fp_scalar_cos"]),
             ("a nest of depth 3 is accepted", "    f.depth > 2 && push!(why,", "    f.depth > 3 && push!(why,", ["fp_scalar_cos"]),
+            ("an assigned loop bound is not a reason", "    f.bound_assigned && push!(why,", "    false && push!(why,", ["fp_scalar_cos"]),
             ("every call is validated", "agen_fp_validated_calls() = Set{Symbol}([:div, :mod, :sin, :cos, :tanh])", "agen_fp_validated_calls() = Set{Symbol}([:div, :mod, :sin, :cos, :tanh, :sqrt, :abs])", ["fp_scalar_cos"]),
             ("a scalar assigned from a reduction is not one", "        isempty(intersect(rsyms, red)) || push!(red, e.args[1])\n", "", ["fp_scalar_cos"]),
             ("stade_adjoint does not choose the fixed-point reverse", "    fp === nothing || return fp\n", "    fp === nothing || nothing\n", ["fp_scalar_cos"]),
