@@ -20726,12 +20726,12 @@ end
 
 # Why the fixed-point path does not apply to a detected loop: the reasons, empty when it applies. The path is a whitelist: a loop is accepted only when every
 # feature it shows is one a validated corpus kernel shows (Newton and cosine on a scalar, Jacobi and Gauss-Seidel and tanh sweeps on arrays, a mixed state,
-# a 3-level multigrid). A feature none of them shows is a reason, so a new shape stays on the unrolled adjoint until a corpus kernel validates it.
+# a 3-level multigrid, solves whose body nests 3 and 4 loops). A feature none of them shows is a reason, so a new shape stays on the unrolled adjoint until a corpus kernel validates it.
 function agen_fp_refusal(det)
     f = agen_fp_features(det)
     why = String[]
     f.div_by_reduction && push!(why, "the body divides by a value computed from a reduction (a Krylov or normalised iteration has no validated case)")
-    f.depth > 2 && push!(why, "the body nests loops deeper than 2")
+    f.depth > 4 && push!(why, "the body nests loops deeper than 4")
     f.bound_assigned && push!(why, "a loop bound is assigned inside the body (the one-slot tape cannot size the tables of such a bound: assign the bound once before the solve loop)")
     f.inner_if && push!(why, "the body holds an if")
     f.literal_tol && push!(why, "the tolerance is a literal")

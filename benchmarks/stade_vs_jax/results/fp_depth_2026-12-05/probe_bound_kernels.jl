@@ -1,0 +1,20 @@
+# adversarial kernels of the plan (parts A and B); each entry: name => (Expr, pins)
+body(inner) = "    rn = 1.0\n    for k1 = 1:maxit\n        if rn > tol\n            rn = 0.0\n$inner\n        end\n    end\n"
+upd(a = "u", g = "f", ix = "i") = "un = ($g[$ix] + $a[$ix - 1] + $a[$ix + 1]) / (a[1] + 2.0)\nrn = rn + (un - $a[$ix]) * (un - $a[$ix])\n$a[$ix] = un"
+UPD = upd()
+mk(name, args, b) = Meta.parse("function $name($args)\n$b    return nothing\nend\n")
+solve2 = "    rm = 1.0\n    for k2 = 1:maxit\n        if rm > tol\n            rm = 0.0\nm = n\nfor l = 1:nl\nfor j = 2:m + 1\npn = (g[j] + p[j - 1] + p[j + 1]) / 2.0\nrm = rm + (pn - p[j]) * (pn - p[j])\np[j] = pn\nend\nm = m - 1\nend\n        end\n    end\n"
+K = Dict{String,Any}()
+K["K1_bound_d2"]   = mk("K1_bound_d2", "a, f, u, tol, n, nl, maxit", body("m = n\nfor l = 1:nl\nfor i = 2:m + 1\n$UPD\nend\nm = m - 1\nend"))
+K["K2_bound_d3"]   = mk("K2_bound_d3", "a, f, u, tol, n, nl, ns, maxit", body("m = n\nfor l = 1:nl\nfor s = 1:ns\nfor i = 2:m + 1\n$UPD\nend\nend\nm = m - 1\nend"))
+K["K3_bound_half"] = mk("K3_bound_half", "a, f, u, tol, n, nl, maxit", body("m = n\nfor l = 1:nl\nfor i = 2:m + 1\n$UPD\nend\nm = div(m, 2)\nend"))
+K["K4_bound_in_sweep"] = mk("K4_bound_in_sweep", "a, f, u, tol, n, nl, ns, maxit", body("m = n\nfor l = 1:nl\nfor s = 1:ns\nfor i = 2:m + 1\n$UPD\nend\nm = m - 1\nend\nend"))
+K["K5_bound_zero"] = mk("K5_bound_zero", "a, f, u, tol, n, nl, maxit", body("m = n\nfor l = 1:nl\nfor i = 2:m + 1\n$UPD\nend\nm = m - 5\nend"))
+K["K6_two_solves"] = Meta.parse("function K6_two_solves(a, f, u, p, g, tol, n, nl, maxit)\n" * body("for i = 2:n + 1\n$UPD\nend") * solve2 * "    return nothing\nend\n")
+K["K7_bound_top"]  = mk("K7_bound_top", "a, f, u, tol, n, maxit", "    m = n\n" * body("for i = 2:m + 1\n$UPD\nend"))
+K["K8_bound_enclosing"] = mk("K8_bound_enclosing", "a, f, u, tol, n, nt, maxit", "    for t = 1:nt\n        m = n - t\n" * replace(body("for i = 2:m + 1\n$UPD\nend"), "\n" => "\n    ") * "    end\n")
+PINS = Dict(:n => 6, :maxit => 800, :nl => 2, :ns => 2, :nt => 2, :nc => 2)
+# a scalar derived once in the body and used as a bound (no reassignment)
+K["K11_bound_derived"] = mk("K11_bound_derived", "a, f, u, tol, n, nl, maxit", body("m = n + 0\nfor l = 1:nl\nfor i = 2:m + 1\n$UPD\nend\nend"))
+# a scalar assigned in the body from a carried value (differs per iteration)
+K["K12_bound_carried"] = mk("K12_bound_carried", "a, f, u, tol, n, nl, maxit", "    m = n\n" * body("for l = 1:nl\nfor i = 2:m + 1\n$UPD\nend\nend\nm = m"))

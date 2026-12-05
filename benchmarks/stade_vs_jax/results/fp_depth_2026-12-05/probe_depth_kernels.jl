@@ -1,0 +1,15 @@
+body(inner) = "    rn = 1.0\n    for k1 = 1:maxit\n        if rn > tol\n            rn = 0.0\n$inner\n        end\n    end\n"
+UPD = "un = (f[i] + u[i - 1] + u[i + 1]) / 2.5\nrn = rn + (un - u[i]) * (un - u[i])\nu[i] = un"
+mk(name, args, b) = Meta.parse("function $name($args)\n$b    return nothing\nend\n")
+K = Dict{String,Any}()
+K["D1_d3_var"]   = mk("D1_d3_var", "f, u, tol, n, nl, ns, maxit", body("for l = 1:nl\nfor s = 1:ns\nfor i = 2:n + 1\n$UPD\nend\nend\nend"))
+K["D2_d3_lit"]   = mk("D2_d3_lit", "f, u, tol, n, maxit", body("for l = 1:2\nfor s = 1:2\nfor i = 2:n + 1\n$UPD\nend\nend\nend"))
+K["D3_d4_var"]   = mk("D3_d4_var", "f, u, tol, n, nl, ns, nc, maxit", body("for l = 1:nl\nfor s = 1:ns\nfor c = 1:nc\nfor i = 2:n + 1\n$UPD\nend\nend\nend\nend"))
+K["D4_d5_lit"]   = mk("D4_d5_lit", "f, u, tol, n, maxit", body("for l = 1:2\nfor s = 1:2\nfor c = 1:2\nfor e = 1:2\nfor i = 2:n + 1\n$UPD\nend\nend\nend\nend\nend"))
+K["D5_siblings"] = mk("D5_siblings", "f, u, tol, n, nl, ns, maxit", body("for l = 1:nl\nfor s = 1:ns\nfor i = 2:n + 1\n$UPD\nend\nend\nfor s2 = 1:ns\nfor j = 2:n + 1\nun = (f[j] + u[j - 1] + u[j + 1]) / 2.5\nrn = rn + (un - u[j]) * (un - u[j])\nu[j] = un\nend\nend\nend"))
+K["D6_jacobi"]   = mk("D6_jacobi", "f, u, w, tol, n, nl, ns, maxit", body("for l = 1:nl\nfor s = 1:ns\nfor i = 2:n + 1\nw[i] = (f[i] + u[i - 1] + u[i + 1]) / 2.5\nend\nfor i = 2:n + 1\nrn = rn + (w[i] - u[i]) * (w[i] - u[i])\nu[i] = w[i]\nend\nend\nend"))
+K["D7_zero_mid"] = mk("D7_zero_mid", "f, u, tol, n, nl, ns, maxit", body("for l = 1:nl\nfor s = 1:ns\nfor i = 2:n + 1\n$UPD\nend\nend\nend"))
+K["D9_fused"]    = mk("D9_fused", "f, u, tol, n, maxit", body("for l = 1:2\nfor idx = 1:2 * n\njj = mod(idx - 1, n) + 2\nun = (f[jj] + u[jj - 1] + u[jj + 1]) / 2.5\nrn = rn + (un - u[jj]) * (un - u[jj])\nu[jj] = un\nend\nend"))
+K["D12_in_time"] = mk("D12_in_time", "f, u, pa, tol, n, nt, nl, ns, maxit", "    for t = 1:nt\n        u[3] = u[3] + 0.1 * pa[t]\n" * replace(body("for l = 1:nl\nfor s = 1:ns\nfor i = 2:n + 1\n$UPD\nend\nend\nend"), "\n" => "\n        ") * "    end\n")
+K["D12_in_if"]   = mk("D12_in_if", "f, u, pa, tol, n, nt, nl, ns, maxit", "    for t = 1:nt\n        if pa[t] > 0.5\n" * replace(body("for l = 1:nl\nfor s = 1:ns\nfor i = 2:n + 1\n$UPD\nend\nend\nend"), "\n" => "\n            ") * "        end\n    end\n")
+PINS = Dict(:n => 6, :maxit => 800, :nl => 2, :ns => 2, :nc => 2, :nt => 2)
