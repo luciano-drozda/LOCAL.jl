@@ -30,4 +30,8 @@ FPD2 ran 12 kernels (the corpus kernels `fp_gauss_seidel`, `fp_gs_levels3`, `fp_
 - Float64 only (config A). The data are small (n = 6).
 - A bound assigned in the solve body is refused. It is not repaired.
 - A depth above 4 is refused. A depth-5 probe passed on the CPU only.
-- The zero-trip suite (`validate_zerotrip.jl`) was run before the depth change. It reports 18 failures in baseline generation for six kernels with no solve loop. I did not run it again after the depth change and I did not run it on the earlier commit.
+- The zero-trip suite (`validate_zerotrip.jl`) reports 18 NOT OK. They are 3 checks (tangent, adjoint, HVP) for each of six kernels with no solve loop: `gat_accum_out`, `gat_const_idx`, `gat_inplace_seq`, `if_in_outer_loop`, `if_top_two`, `stencil_loss`. Each fails in `val_generate_baseline`, because all 256 draws left the array unchanged by the primal.
+
+## Zero-trip suite, checked on both commits
+
+Date: 2026-12-05. I ran `validate_zerotrip.jl` (default flags) on v0.8.26 (`2a3b677`, before the depth change) and on v0.8.27 (`39dcb01`, after it). The two logs are the same line for line, apart from the numeric error values. Both give 638 of 656 checks passed and the same 18 NOT OK. The 35 kernels that drew a zero-trip bound all pass. None of them is a fixed-point kernel. The depth change did not cause the 18 failures. They are a gap in the zero-trip draws for six kernels, not a defect in STADE. The commit message of v0.8.27 says the suite ran only before the change. This note replaces that statement.
