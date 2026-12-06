@@ -318,6 +318,14 @@ const GF_FOLD = [
     ("the second loop descends", 2, 1, gf_chain([gf_floop(GF_H, GF_A), gf_floop("idx = n1 * n1:-1:1", GF_B)]), ["__gw_"], String[]),
     ("3D, two sweeps", 2, 1, gf_chain3([gf_floop3("idx = 1:n1 * nn", GF_J3), gf_floop3("idx = 1:n1 * nn", gf_swap(GF_J3))]), ["__gw_"], String[]),
     ("a loop of sweeps: the zeroing that ends the loop goes into the first gather loop of the next pass", 2, 1, gf_chain([gf_timeloop([gf_floop(GF_H, GF_A), gf_floop(GF_H, GF_B)])]), ["__gw_", "__zf"], String[]),
+    ("the zeroed array is touched at an index written out in the loop (coordinates in the index, not the cell scalar)", 2, 1, gf_chain([gf_floop(GF_H, """        c = vb[o1 + j * ld1 + i + 1]
+        vb[o1 + j * ld1 + i + 1] = 0.0
+        d = 0.2 * c
+        ub[p] = ub[p] + d
+        ub[p - 1] = ub[p - 1] + d
+        ub[p + 1] = ub[p + 1] + d
+        ub[p - ld1] = ub[p - ld1] + d
+        ub[p + ld1] = ub[p + ld1] + d"""), gf_floop(GF_H, GF_B)]), ["__gw_"], String[]),
     ("the zeroed array is touched at the cell below (a shifted cell index scalar)", 2, 1, gf_chain([gf_floop(GF_H, """        pn = p + ld1
         c = vb[pn]
         vb[pn] = 0.0
