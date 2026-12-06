@@ -8664,7 +8664,10 @@ function cgen_gather_framed_loop(stmt, tag::Int, ctx)
                 pr === nothing ? (refs_ok = false) : push!(praws, pr.raw)
             end
         end
-        (refs_ok && length(unique(praws)) == 1) && (rec = (geo = geo, praw = praws[1], written = written))
+        # the scalars of the residual that are its cell index (`p`): a fold gives them the address of the thread instead of a chain of mod and div
+        single = refs_ok && length(unique(praws)) == 1
+        pnames = single ? Symbol[nm for nm in sort(collect(keys(spoly))) if spoly[nm].raw == praws[1]] : Symbol[]
+        single && (rec = (geo = geo, praw = praws[1], written = written, pnames = pnames))
     end
     ctx.folds[q] = function (R, rc)
         rc.geo == geo || return nothing
@@ -8683,8 +8686,22 @@ function cgen_gather_framed_loop(stmt, tag::Int, ctx)
             (arr in rc.written && !(length(idxs) == 1 && idxs[1] === q)) && return nothing
         end
         wsym = Symbol("__gw_", tag)
+        # the cell of the fold is the one whose own address is q plus a constant (the cell polynomial minus the polynomial of the first target, minus the shift of the key):
+        # a scalar that is the cell index is replaced by that address, so the device gate sees every access of the fold at the element of the thread
+        qexp = nothing
+        if !isempty(rc.pnames)
+            shp = Dict{Vector{Symbol},Int}()
+            key[3] != 0 && (shp[Symbol[]] = key[3])
+            key[2] != 0 && (shp[Symbol[Lr]] = key[2])
+            key[1] != 0 && (shp[Symbol[Lr, Lr]] = key[1])
+            qexp = qplus(cgen_poly_add(cgen_poly_add(pp.raw[2], base_r, -1), shp, -1))
+        end
         locals = Set{Symbol}(s.lhs for s in R.body if s.lhs isa Symbol)
         stmts = cgen_gather_fold_stmts(R, (var = wsym,), tag, locals)
+        if qexp !== nothing
+            sub = Dict{Symbol,Any}(Symbol(nm, "_z", tag) => qexp for nm in rc.pnames)
+            stmts = NamedTuple[merge(s, (lhs = cgen_subst_expr(s.lhs, sub), rhs = cgen_subst_expr(s.rhs, sub))) for s in stmts if !(s.lhs isa Symbol && haskey(sub, s.lhs))]
+        end
         isempty(stmts) && return nothing
         wexpr = cell_wexpr(key)
         blk = NamedTuple[(kind = :assign, lhs = wsym, rhs = wexpr); stmts]

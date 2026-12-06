@@ -313,11 +313,45 @@ const GF_J3 = """        c = vb[p]
 
 # (label, framed gather loops, residual loops left, source)
 const GF_FOLD = [
-    ("two sweeps: the zeroing of the first goes into the second", 2, 1, gf_chain([gf_floop(GF_H, GF_A), gf_floop(GF_H, GF_B)]), ["__gw_"], String[]),
+    ("two sweeps: the zeroing of the first goes into the second", 2, 1, gf_chain([gf_floop(GF_H, GF_A), gf_floop(GF_H, GF_B)]), ["__gw_"], ["p_z"]),
     ("three sweeps", 3, 1, gf_chain([gf_floop(GF_H, GF_A), gf_floop(GF_H, GF_B), gf_floop(GF_H, GF_A)]), ["__gw_"], String[]),
     ("the second loop descends", 2, 1, gf_chain([gf_floop(GF_H, GF_A), gf_floop("idx = n1 * n1:-1:1", GF_B)]), ["__gw_"], String[]),
     ("3D, two sweeps", 2, 1, gf_chain3([gf_floop3("idx = 1:n1 * nn", GF_J3), gf_floop3("idx = 1:n1 * nn", gf_swap(GF_J3))]), ["__gw_"], String[]),
     ("a loop of sweeps: the zeroing that ends the loop goes into the first gather loop of the next pass", 2, 1, gf_chain([gf_timeloop([gf_floop(GF_H, GF_A), gf_floop(GF_H, GF_B)])]), ["__gw_", "__zf"], String[]),
+    ("the zeroed array is touched at the cell below (a shifted cell index scalar)", 2, 1, gf_chain([gf_floop(GF_H, """        pn = p + ld1
+        c = vb[pn]
+        vb[pn] = 0.0
+        d = 0.2 * c
+        ub[p] = ub[p] + d
+        ub[p - 1] = ub[p - 1] + d
+        ub[p + 1] = ub[p + 1] + d
+        ub[p - ld1] = ub[p - ld1] + d
+        ub[p + ld1] = ub[p + ld1] + d"""), gf_floop(GF_H, """        pn = p + ld1
+        c = ub[p]
+        ub[p] = 0.0
+        d = 0.2 * c
+        vb[p] = vb[p] + d
+        vb[p - 1] = vb[p - 1] + d
+        vb[p + 1] = vb[p + 1] + d
+        vb[p - ld1] = vb[p - ld1] + d
+        vb[p + ld1] = vb[p + ld1] + d""")]), ["__gw_"], ["pn_z"]),
+    ("the zeroed array is touched one cell to the left of the second loop's cell", 2, 1, gf_chain([gf_floop(GF_H, """        pn = p - 1
+        c = vb[pn]
+        vb[pn] = 0.0
+        d = 0.2 * c
+        ub[p] = ub[p] + d
+        ub[p - 1] = ub[p - 1] + d
+        ub[p + 1] = ub[p + 1] + d
+        ub[p - ld1] = ub[p - ld1] + d
+        ub[p + ld1] = ub[p + ld1] + d"""), gf_floop(GF_H, """        pn = p - 1
+        c = ub[p]
+        ub[p] = 0.0
+        d = 0.2 * c
+        vb[p] = vb[p] + d
+        vb[p - 1] = vb[p - 1] + d
+        vb[p + 1] = vb[p + 1] + d
+        vb[p - ld1] = vb[p - ld1] + d
+        vb[p + ld1] = vb[p + ld1] + d""")]), ["__gw_"], ["pn_z"]),
     ("the second loop reads, at other cells, an array that the first zeroes", 2, 2, gf_chain([gf_floop(GF_H, GF_A * "\n        wb[p] = 0.0"), gf_floop(GF_H, """        c = ub[p] + wb[p]
         ub[p] = 0.0
         d = 0.2 * c
@@ -445,6 +479,73 @@ function gf_kernel_check(path::String, fuse::Bool, mode::Symbol, scratch::String
     return r.ok, nfr[]
 end
 
+# the loops of a host expression whose variable starts with `prefix` (these are the loops that did not reach the device)
+function gf_host_loops(e, prefix::String)
+    e isa Expr || return 0
+    n = (e.head == :for && e.args[1] isa Expr && e.args[1].head == :(=) && startswith(string(e.args[1].args[1]), prefix)) ? 1 : 0
+    for a in e.args
+        n += gf_host_loops(a, prefix)
+    end
+    return n
+end
+
+# the framed gather loops that stay on the host after the GPU conversion of the adjoint or the HVP (the host runs them one scalar device read at a time)
+function gf_offload_check(path::String, mode::Symbol, fuse::Bool, scratch::String)
+    gen = mode == :adjoint ? STADE.stade_adjoint_file : STADE.stade_hvp_file
+    out = joinpath(scratch, splitext(basename(path))[1] * (mode == :adjoint ? "_b.jl" : "_hv.jl"))
+    gen(path, out; keep_push_pop = false, fuse_ii_loops = fuse)
+    host = 0
+    total = 0
+    for e in STADE.io_read_kernel_bundle(out)
+        g = STADE.stade_gpu(e, STADE.cgen_backend_cuda(); inbounds = false, dead_scalars = false, split_reduce = 0, contraction = 0)
+        host += gf_host_loops(g.host, "__gf_")
+        total += sum(Int[occursin("__gf_", string(k)) for k in g.kernels]; init = 0)
+    end
+    return host, total
+end
+
+# the same count on the CUDA file that the benchmark kit makes (primal_outputs = false, fresh_gradient = true, the whole GPU pipeline with its default passes)
+function gf_offload_file_check(path::String, mode::Symbol, scratch::String)
+    base = joinpath(scratch, splitext(basename(path))[1] * "_k")
+    gen = mode == :adjoint ? STADE.stade_adjoint_file : STADE.stade_hvp_file
+    mode == :adjoint ? gen(path, base * "_b.jl"; keep_push_pop = false, fuse_ii_loops = true, primal_outputs = false) :
+                       gen(path, base * "_b.jl"; keep_push_pop = false, fuse_ii_loops = true)
+    STADE.stade_cuda_file(base * "_b.jl", base * "_c.jl"; fresh_gradient = true)
+    host = 0
+    dev = 0
+    for e in Meta.parseall(read(base * "_c.jl", String)).args
+        (e isa Expr && e.head == :function) || continue
+        nm = string(e.args[1] isa Expr && e.args[1].head == :call ? e.args[1].args[1] : "")
+        if startswith(nm, "cuda_kernel")
+            occursin("__gf_", string(e)) && (dev += 1)
+        else
+            host += gf_host_loops(e, "__gf_")
+        end
+    end
+    return host, dev
+end
+
+function gf_offload_checks(dir::String)
+    bad = 0
+    check(ok, msg) = (println(rpad(ok ? "ok" : "FAIL", 6), msg); flush(stdout); ok || (bad += 1))
+    paths = String[joinpath(dir, k * ".jl") for k in GF_MUST]
+    mg = joinpath(@__DIR__, "..", "benchmarks", "stade_vs_jax", "kernels", "solvers", "mg2d_poisson.jl")
+    isfile(mg) && push!(paths, mg)
+    mktempdir() do scratch
+        for pth in paths, mode in (:adjoint, :hvp), fuse in (false, true)
+            name = splitext(basename(pth))[1]
+            host, dev = gf_offload_check(pth, mode, fuse, scratch)
+            check(host == 0 && dev > 0, "$(rpad(name, 28)) [$(mode), fuse=$(Int(fuse))] framed gather loops on the host: $(host) (want 0), kernels with one: $(dev) (want > 0)")
+        end
+        for pth in paths, mode in (:adjoint, :hvp)
+            name = splitext(basename(pth))[1]
+            host, dev = gf_offload_file_check(pth, mode, scratch)
+            check(host == 0 && dev > 0, "$(rpad(name, 28)) [$(mode), CUDA file of the kit] framed gather loops on the host: $(host) (want 0), kernels with one: $(dev) (want > 0)")
+        end
+    end
+    return bad
+end
+
 # the kernels whose adjoint must have a framed gather loop
 const GF_MUST = ["framed_jacobi2d", "framed_jacobi3d"]
 
@@ -476,7 +577,7 @@ function gf_corpus_checks(dir::String; names = nothing, fuses = (false, true), m
     return bad
 end
 
-function validate_gather_framed(; phases = (:units, :corpus, :sabotage), slice = 1:typemax(Int), dir = joinpath(@__DIR__, "val-corpus"), names = nothing)
+function validate_gather_framed(; phases = (:units, :corpus, :offload, :sabotage), slice = 1:typemax(Int), dir = joinpath(@__DIR__, "val-corpus"), names = nothing)
     bad = 0
     if :units in phases
         println("-- units")
@@ -485,6 +586,10 @@ function validate_gather_framed(; phases = (:units, :corpus, :sabotage), slice =
     if :corpus in phases
         println("-- corpus")
         bad += gf_corpus_checks(dir; names)
+    end
+    if :offload in phases
+        println("-- offload")
+        bad += gf_offload_checks(dir)
     end
     if :sabotage in phases
         println("-- sabotage")
@@ -498,6 +603,9 @@ function validate_gather_framed(; phases = (:units, :corpus, :sabotage), slice =
             ("the digit window does not start at 0", "    bpos = [-(1 + dmin[c]) for c in 1:nc]\n", "    bpos = [0 for c in 1:nc]\n"),
             ("a gathered array may be read", "            (isempty(r) && all(x -> x[2], w)) || return nothing\n", ""),
             ("the loop variable in a cell index", "        any(m -> var in m, keys(sn[2])) && return nothing\n", ""),
+            ("the address of the folded cell forgets the shift of its key", "            key[3] != 0 && (shp[Symbol[]] = key[3])\n            key[2] != 0 && (shp[Symbol[Lr]] = key[2])\n            key[1] != 0 && (shp[Symbol[Lr, Lr]] = key[1])\n", ""),
+            ("the address of the folded cell forgets the polynomial of the first target", "qexp = qplus(cgen_poly_add(cgen_poly_add(pp.raw[2], base_r, -1), shp, -1))", "qexp = qplus(cgen_poly_add(pp.raw[2], shp, -1))"),
+            ("the cell index of the fold is not replaced by the address", "stmts = NamedTuple[merge(s, (lhs = cgen_subst_expr(s.lhs, sub), rhs = cgen_subst_expr(s.rhs, sub))) for s in stmts if !(s.lhs isa Symbol && haskey(sub, s.lhs))]", "stmts = stmts"),
             ("a shift that is not a whole stride", "            else\n                return nothing\n            end\n        end\n        return (dk, dj, di)\n", "            end\n        end\n        return (dk, dj, di)\n"),
             ("the strides of the first target are not compared", "    mnorm[1] == Dict{Vector{Symbol},Int}(Symbol[] => 1) || return nothing\n", ""),
             ("a target with other strides", "        same_cell(tpol[k]) || return nothing\n", ""),
@@ -521,7 +629,7 @@ function validate_gather_framed(; phases = (:units, :corpus, :sabotage), slice =
             ("the fold does not test the range of the threads", "        (offsets[1] <= key <= offsets[end]) || return nothing\n", ""),
             ("the fold lets other threads read what the residual writes", "            (arr in rc.written && !(length(idxs) == 1 && idxs[1] === q)) && return nothing\n", ""),
             ("the fold takes a scalar that is read later", "        isempty(stale) || return nothing\n        r = fold(R, rc)", "        r = fold(R, rc)"),
-            ("the residual may touch cells that differ", "(refs_ok && length(unique(praws)) == 1) && (rec = (geo = geo, praw = praws[1], written = written))", "(refs_ok && !isempty(praws)) && (rec = (geo = geo, praw = praws[1], written = written))"),
+            ("the residual may touch cells that differ", "single = refs_ok && length(unique(praws)) == 1", "single = refs_ok && !isempty(praws)"),
             ("the carried fold has no flag", "        guard === nothing || (blk = NamedTuple[(kind = :if, cond = guard, then = blk, els = NamedTuple[])])\n", ""),
             ("the folded statements drop the cell index", "        s.lhs isa Expr && union!(live, intersect(cgen_read_vars(Expr(:tuple, s.lhs.args[2:end]...)), scalars))\n", ""),
             ("the folded statements run outside the box", "        return (fold_at, wrap_conds(blk, cell_conds(key, wexpr)))\n", "        return (fold_at, blk)\n"),
@@ -559,4 +667,4 @@ function validate_gather_framed(; phases = (:units, :corpus, :sabotage), slice =
     println("\n", bad == 0 ? "all framed gather checks passed" : "*** $bad framed gather check(s) failed ***")
     return bad
 end
-abspath(PROGRAM_FILE) == abspath(joinpath(@__DIR__, "validate_gather_framed.jl")) && validate_gather_framed(; phases = (:units, :corpus, :sabotage))
+abspath(PROGRAM_FILE) == abspath(joinpath(@__DIR__, "validate_gather_framed.jl")) && validate_gather_framed(; phases = (:units, :corpus, :offload, :sabotage))
