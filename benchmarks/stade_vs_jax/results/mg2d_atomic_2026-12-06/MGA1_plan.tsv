@@ -1,0 +1,8 @@
+stade	T	mg2d_poisson	bench_n1023	prof_primal_nr,prof_adjoint_nr
+stade	T	mg2d_poisson	bench_n2047	prof_primal_nr,prof_adjoint_nr
+stade	T	mg2d_poisson	-	time
+stade	N	mg2d_poisson	-	time
+stade	T	mg2d_poisson	-	time
+stade	N	mg2d_poisson	-	time
+stade	T	mg2d_poisson	-	time
+stade	N	mg2d_poisson	-	time
