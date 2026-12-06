@@ -1,0 +1,246 @@
+var	lo	hi	refused_at_line	body_stmts
+cyc	1	ncyc	7961	50
+s	1	npre	7961	2
+idx	1	n1 * n1	8038	5
+idx	1	n1 * n1	8038	5
+idx	1	n1 * n1	8038	5
+idx	1	n2 * n2	8038	6
+idx	1	n2 * n2	8038	5
+s	1	npre	7961	2
+idx	1	n2 * n2	8038	5
+idx	1	n2 * n2	8038	5
+idx	1	n2 * n2	8038	5
+idx	1	n3 * n3	8038	6
+idx	1	n3 * n3	8038	5
+s	1	npre	7961	2
+idx	1	n3 * n3	8038	5
+idx	1	n3 * n3	8038	5
+idx	1	n3 * n3	8038	5
+idx	1	n4 * n4	8038	6
+idx	1	n4 * n4	8038	5
+s	1	npre	7961	2
+idx	1	n4 * n4	8038	5
+idx	1	n4 * n4	8038	5
+idx	1	n4 * n4	8038	5
+idx	1	n5 * n5	8038	6
+idx	1	n5 * n5	8038	5
+s	1	npre	7961	2
+idx	1	n5 * n5	8038	5
+idx	1	n5 * n5	8038	5
+idx	1	n5 * n5	8038	5
+idx	1	n6 * n6	8038	6
+idx	1	n6 * n6	8038	5
+s	1	npre	7961	2
+idx	1	n6 * n6	8038	5
+idx	1	n6 * n6	8038	5
+idx	1	n6 * n6	8038	5
+idx	1	n7 * n7	8038	6
+idx	1	n7 * n7	8038	5
+s	1	npre	7961	2
+idx	1	n7 * n7	8038	5
+idx	1	n7 * n7	8038	5
+idx	1	n7 * n7	8038	5
+idx	1	n8 * n8	8038	6
+idx	1	n8 * n8	8038	5
+s	1	ncs	7961	2
+idx	1	n8 * n8	8038	5
+idx	1	n8 * n8	8038	5
+idx	1	n7 * n7	8038	15
+idx	1	n7 * n7	8038	5
+s	1	npost	7961	2
+idx	1	n7 * n7	8038	5
+idx	1	n7 * n7	8038	5
+idx	1	n6 * n6	8038	15
+idx	1	n6 * n6	8038	5
+s	1	npost	7961	2
+idx	1	n6 * n6	8038	5
+idx	1	n6 * n6	8038	5
+idx	1	n5 * n5	8038	15
+idx	1	n5 * n5	8038	5
+s	1	npost	7961	2
+idx	1	n5 * n5	8038	5
+idx	1	n5 * n5	8038	5
+idx	1	n4 * n4	8038	15
+idx	1	n4 * n4	8038	5
+s	1	npost	7961	2
+idx	1	n4 * n4	8038	5
+idx	1	n4 * n4	8038	5
+idx	1	n3 * n3	8038	15
+idx	1	n3 * n3	8038	5
+s	1	npost	7961	2
+idx	1	n3 * n3	8038	5
+idx	1	n3 * n3	8038	5
+idx	1	n2 * n2	8038	15
+idx	1	n2 * n2	8038	5
+s	1	npost	7961	2
+idx	1	n2 * n2	8038	5
+idx	1	n2 * n2	8038	5
+idx	1	n1 * n1	8038	15
+idx	1	n1 * n1	8038	5
+s	1	npost	7961	2
+idx	1	n1 * n1	8038	5
+idx	1	n1 * n1	8038	5
+idx	1	n1 * n1	8038	28
+cyc	ncyc	1	7961	50
+s	npost	1	7961	2
+idx	n1 * n1	1	8038	13
+idx	n1 * n1	1	8038	13
+idx	n1 * n1	1	8038	13
+idx	n1 * n1	1	8038	22
+s	npost	1	7961	2
+idx	n2 * n2	1	8038	13
+idx	n2 * n2	1	8038	13
+idx	n2 * n2	1	8038	13
+idx	n2 * n2	1	8038	22
+s	npost	1	7961	2
+idx	n3 * n3	1	8038	13
+idx	n3 * n3	1	8038	13
+idx	n3 * n3	1	8038	13
+idx	n3 * n3	1	8038	22
+s	npost	1	7961	2
+idx	n4 * n4	1	8038	13
+idx	n4 * n4	1	8038	13
+idx	n4 * n4	1	8038	13
+idx	n4 * n4	1	8038	22
+s	npost	1	7961	2
+idx	n5 * n5	1	8038	13
+idx	n5 * n5	1	8038	13
+idx	n5 * n5	1	8038	13
+idx	n5 * n5	1	8038	22
+s	npost	1	7961	2
+idx	n6 * n6	1	8038	13
+idx	n6 * n6	1	8038	13
+idx	n6 * n6	1	8038	13
+idx	n6 * n6	1	8038	22
+s	npost	1	7961	2
+idx	n7 * n7	1	8038	13
+idx	n7 * n7	1	8038	13
+idx	n7 * n7	1	8038	13
+idx	n7 * n7	1	8038	22
+s	ncs	1	7961	2
+idx	n8 * n8	1	8038	13
+idx	n8 * n8	1	8038	13
+idx	n8 * n8	1	8038	5
+idx	n8 * n8	1	8038	18
+idx	n7 * n7	1	8038	14
+s	npre	1	7961	2
+idx	n7 * n7	1	8038	13
+idx	n7 * n7	1	8038	13
+idx	n7 * n7	1	8038	5
+idx	n7 * n7	1	8038	18
+idx	n6 * n6	1	8038	14
+s	npre	1	7961	2
+idx	n6 * n6	1	8038	13
+idx	n6 * n6	1	8038	13
+idx	n6 * n6	1	8038	5
+idx	n6 * n6	1	8038	18
+idx	n5 * n5	1	8038	14
+s	npre	1	7961	2
+idx	n5 * n5	1	8038	13
+idx	n5 * n5	1	8038	13
+idx	n5 * n5	1	8038	5
+idx	n5 * n5	1	8038	18
+idx	n4 * n4	1	8038	14
+s	npre	1	7961	2
+idx	n4 * n4	1	8038	13
+idx	n4 * n4	1	8038	13
+idx	n4 * n4	1	8038	5
+idx	n4 * n4	1	8038	18
+idx	n3 * n3	1	8038	14
+s	npre	1	7961	2
+idx	n3 * n3	1	8038	13
+idx	n3 * n3	1	8038	13
+idx	n3 * n3	1	8038	5
+idx	n3 * n3	1	8038	18
+idx	n2 * n2	1	8038	14
+s	npre	1	7961	2
+idx	n2 * n2	1	8038	13
+idx	n2 * n2	1	8038	13
+idx	n2 * n2	1	8038	5
+idx	n2 * n2	1	8038	18
+idx	n1 * n1	1	8038	14
+s	npre	1	7961	2
+idx	n1 * n1	1	8038	13
+idx	n1 * n1	1	8038	13
+cyc	1	ncyc	7961	50
+s	1	npre	7961	2
+idx	1	n1 * n1	8038	4
+idx	1	n1 * n1	8038	4
+idx	1	n1 * n1	8038	4
+idx	1	n2 * n2	8038	5
+idx	1	n2 * n2	8038	4
+s	1	npre	7961	2
+idx	1	n2 * n2	8038	4
+idx	1	n2 * n2	8038	4
+idx	1	n2 * n2	8038	4
+idx	1	n3 * n3	8038	5
+idx	1	n3 * n3	8038	4
+s	1	npre	7961	2
+idx	1	n3 * n3	8038	4
+idx	1	n3 * n3	8038	4
+idx	1	n3 * n3	8038	4
+idx	1	n4 * n4	8038	5
+idx	1	n4 * n4	8038	4
+s	1	npre	7961	2
+idx	1	n4 * n4	8038	4
+idx	1	n4 * n4	8038	4
+idx	1	n4 * n4	8038	4
+idx	1	n5 * n5	8038	5
+idx	1	n5 * n5	8038	4
+s	1	npre	7961	2
+idx	1	n5 * n5	8038	4
+idx	1	n5 * n5	8038	4
+idx	1	n5 * n5	8038	4
+idx	1	n6 * n6	8038	5
+idx	1	n6 * n6	8038	4
+s	1	npre	7961	2
+idx	1	n6 * n6	8038	4
+idx	1	n6 * n6	8038	4
+idx	1	n6 * n6	8038	4
+idx	1	n7 * n7	8038	5
+idx	1	n7 * n7	8038	4
+s	1	npre	7961	2
+idx	1	n7 * n7	8038	4
+idx	1	n7 * n7	8038	4
+idx	1	n7 * n7	8038	4
+idx	1	n8 * n8	8038	5
+idx	1	n8 * n8	8038	4
+s	1	ncs	7961	2
+idx	1	n8 * n8	8038	4
+idx	1	n8 * n8	8038	4
+idx	1	n7 * n7	8038	12
+idx	1	n7 * n7	8038	4
+s	1	npost	7961	2
+idx	1	n7 * n7	8038	4
+idx	1	n7 * n7	8038	4
+idx	1	n6 * n6	8038	12
+idx	1	n6 * n6	8038	4
+s	1	npost	7961	2
+idx	1	n6 * n6	8038	4
+idx	1	n6 * n6	8038	4
+idx	1	n5 * n5	8038	12
+idx	1	n5 * n5	8038	4
+s	1	npost	7961	2
+idx	1	n5 * n5	8038	4
+idx	1	n5 * n5	8038	4
+idx	1	n4 * n4	8038	12
+idx	1	n4 * n4	8038	4
+s	1	npost	7961	2
+idx	1	n4 * n4	8038	4
+idx	1	n4 * n4	8038	4
+idx	1	n3 * n3	8038	12
+idx	1	n3 * n3	8038	4
+s	1	npost	7961	2
+idx	1	n3 * n3	8038	4
+idx	1	n3 * n3	8038	4
+idx	1	n2 * n2	8038	12
+idx	1	n2 * n2	8038	4
+s	1	npost	7961	2
+idx	1	n2 * n2	8038	4
+idx	1	n2 * n2	8038	4
+idx	1	n1 * n1	8038	12
+idx	1	n1 * n1	8038	4
+s	1	npost	7961	2
+idx	1	n1 * n1	8038	4
+idx	1	n1 * n1	8038	4
+idx	1	n1 * n1	8038	6

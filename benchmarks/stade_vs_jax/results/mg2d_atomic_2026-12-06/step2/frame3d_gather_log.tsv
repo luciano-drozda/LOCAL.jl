@@ -1,0 +1,10 @@
+var	lo	hi	refused_at_line	body_stmts
+s	1	nsweep	7961	2
+idx	1	n * nn	8038	6
+idx	1	n * nn	8038	6
+s	nsweep	1	7961	2
+idx	n * nn	1	8038	16
+idx	n * nn	1	8038	16
+s	1	nsweep	7961	2
+idx	1	n * nn	8038	5
+idx	1	n * nn	8038	5
