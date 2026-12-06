@@ -9,9 +9,9 @@ The atomic adds are not the cause of the gap between the STADE adjoint and the J
 No variant without atomic adds is faster than the unchanged script at n1023 or n2047.
 At n2047 the variant with no atomic add at all is 1.41 ms slower than the unchanged script. The gap to JAX is 7.09 ms.
 By the decision table of the plan, the value a (unchanged time minus time without atomic adds) is far below 0.1 g.
-So the hand-written gather form (plan step 6) was not made.
+So the full hand-written gather form of the solver (plan step 6) was not made. A micro-benchmark of one kernel was made instead (see the follow-up above).
 
-This result does not say that a gather form would not be faster. See "What the results do not show".
+This result does not say that a gather form would not be faster. The follow-up test (`../gather_micro_2026-12-06/README.md`) shows that it is.
 
 ## Method
 
@@ -64,9 +64,12 @@ This count does not prove that the values are correct.
 
 ## Correctness of variant O
 
-The squared norm of the gradient (`grad_sq_str`) of O at size tiny is 8.475990882643877e21. This value is the same in both runs of O and in all 9 runs of T, in all 16 digits. The variants that lose updates have other values.
-I did not compare the gradient of O with the CPU gradient.
-The check `grad_relerr` of the harness is from 1.2 to 2.0 for the unchanged script T at size tiny, and it changes between runs. So it cannot show correctness for this kernel. I did not find the reason.
+The harness has two gradient checks at size tiny. They compare the device gradient with the CPU gradient of the same Float32 script.
+- The largest elementwise error (`grad_relerr`) is from 1.2 to 2.0 for the unchanged script T, and it changes between runs. The CPU stand-in gives 1.4 for T against itself. So this check shows noise at the cells with cancellation. It cannot show correctness here.
+- The relative L1 error of the whole array (`grad_l1_by`) works. For T it is from 6.3e-5 to 1.2e-4 for `f`, about 5e-7 for `t` and about 2.5e-7 for `u`. For O it is 7.1e-5 and 7.4e-5 for `f`, 5.2e-7 for `t` and 2.6e-7 and 2.5e-7 for `u`. These values are in the range of T. The variants that lose updates give values from 0.1 to 24.
+- The squared norm of the gradient (`grad_sq_str`) of O is 8.475990882643877e21. It is the same in both runs of O and in all 9 runs of T, in all 16 digits.
+
+So variant O gives the gradient of T. Use `grad_l1_by`, not `grad_relerr`, for the check of a gradient of this kernel.
 
 ## Where the time is now (nsys, script T)
 
@@ -83,13 +86,13 @@ The kernel time of the primal is 2.85 ms in 286 launches.
 | X (restriction) | 0.551 | 3.9 % | 21 |
 
 Grid levels 1 and 2 use 88 % of the kernel time (9.52 ms and 2.84 ms).
-The relaxation kernel of level 1 takes 207 µs per launch in the adjoint (30 launches). In the primal it takes 68 µs per launch (15 launches).
-So the adjoint kernel is 3.0 times slower per launch. The adjoint has 2 times more launches.
+The relaxation kernels of level 1 take 346.0 µs per launch for the 15 reverse sweeps (atomic adds) and 67.7 µs per launch for the 15 forward sweeps. The primal has 15 sweeps of 67.7 µs.
+So a reverse sweep is 5.1 times slower than a forward sweep. (An earlier version of this README gave 207 µs, the mean of the two groups. That comparison was wrong.)
 Per-kernel tables of the other sizes are in `ATOMIC_REPORT.md` and `rows.json`.
 
 ## What the results do not show
 
-- A gather form was not built or measured. A gather writes each output element once and reads no output element. The variants N and O still read and write each target element. So this test measures the cost of the atomic instruction. It does not measure the memory traffic of a scatter.
+- No gather form was run in the solver. The follow-up test measured one kernel (see above). A gather writes each output element once and reads no output element. The variants N and O still read and write each target element. So this test measures the cost of the atomic instruction. It does not measure the memory traffic of a scatter.
 - No profile of the variants was made (nsys ran only for T). The time of a variant is the host-clock time.
 - The reason that a plain add is slower than an atomic add is not tested. I have no verified explanation.
 - 3D was not measured. The 3D framed Jacobi kernel (`probe_frame3d.jl`) was only used to check which guard refuses it. It gives the same refusal as the 2D kernel.
@@ -106,10 +109,9 @@ The 3D framed Jacobi probe gives the same refusal. Logs: `step2/`.
 
 ## Decision for the owner
 
-The extension of `gather_stencil` to framed stencils in 2D and 3D (plan step 8) is not justified by this kernel.
-The atomic adds explain none of the gap. Whether a gather form would be faster is not known.
-If the owner wants this answered, the cheapest test is a hand-written gather form of the finest grid (plan step 6).
-This test needs the owner's decision. Plan section 10 has the other open questions.
+The extension of `gather_stencil` to framed stencils in 2D and 3D (plan step 8) is not justified by the atomic-add test alone.
+The atomic adds explain none of the gap. The follow-up test (`../gather_micro_2026-12-06/README.md`) shows that a hand-written gather form of the relaxation kernel is 2.0 to 2.9 times faster than the generated scatter form at n2047.
+The estimated gain in the solver is from 3.3 to 4.3 ms of the 7.09 ms gap. That result is the input for the decision of the owner.
 
 ## Files
 
