@@ -175,6 +175,33 @@ end"""),
     ("a transposed cell index is refused", 0, gf_loop2("idx = 1:n1 * n1", GF_J; pidx = "o1 + i * ld1 + j + 1")),
     ("a loop that starts at 2 is refused", 0, gf_loop2("idx = 2:n1 * n1", GF_J)),
     ("a loop that stops before the end of the box is refused", 0, gf_loop2("idx = 1:n1 * n1 - 1", GF_J)),
+    ("a last coordinate that wraps with mod accepts a loop of the box length", 1, gf_head() * """    for idx = 1:n1 * n1
+        i = mod(idx - 1, n1) + 1
+        j = mod(div(idx - 1, n1), n1) + 1
+        p = o1 + j * ld1 + i + 1
+""" * GF_J * """
+    end
+    return nothing
+end"""),
+    ("a loop that runs twice around a box with a wrapped last coordinate is refused", 0, gf_head() * """    for idx = 1:2 * n1 * n1
+        i = mod(idx - 1, n1) + 1
+        j = mod(div(idx - 1, n1), n1) + 1
+        p = o1 + j * ld1 + i + 1
+""" * GF_J * """
+    end
+    return nothing
+end"""),
+    ("a loop that stops before the end of a box with a wrapped last coordinate is refused", 0, gf_head() * """    for idx = 1:n1 * n1 - n1
+        i = mod(idx - 1, n1) + 1
+        j = mod(div(idx - 1, n1), n1) + 1
+        p = o1 + j * ld1 + i + 1
+""" * GF_J * """
+    end
+    return nothing
+end"""),
+    ("a stride of two columns in the cell index is refused", 0, gf_loop2("idx = 1:n1 * n1", GF_J; pidx = "o1 + j * ld1 + 2 * i + 1")),
+    ("a second gathered array at a transposed cell index is refused", 0, gf_loop2("idx = 1:n1 * n1", GF_J * "\n" * """        wb[o1 + i * ld1 + j + 1] = wb[o1 + i * ld1 + j + 1] + c
+        wb[o1 + i * ld1 + j + 2] = wb[o1 + i * ld1 + j + 2] + c""")),
     ("another array written at a cell that is not p is refused", 0, gf_loop2("idx = 1:n1 * n1", GF_J * "\n        vb[p + 1] = c")),
     ("a carried scalar is refused", 0, gf_loop2("idx = 1:n1 * n1", """        s = s + vb[p]
         ub[p] = ub[p] + s
