@@ -675,7 +675,7 @@ function validate_gather_framed(; phases = (:units, :corpus, :offload, :sabotage
                     include($(repr(path)))
                     cd($(repr(@__DIR__)))
                     include($(repr(joinpath(@__DIR__, "validate_gather_framed.jl"))))
-                    n = sab_phase_sum($(repr("validate_gather_framed.jl")), $(repr(label)), [gf_unit_checks])
+                    n = sab_phase_sum($(repr("validate_gather_framed.jl")), $(repr(label)), [gf_unit_checks, gf_level_checks])
                     println("RESULT ", n)
                 """
                 out = sab_read(script)
