@@ -1,8 +1,8 @@
 # CPU mock of the parts of CUDA.jl and JSON3 that gather_micro.jl uses. It runs the threads one after the other. For a test of the script only.
 module CUDA
 export blockIdx, blockDim, threadIdx, @cuda, CuArray
-const ST = Ref((Int32(1), Int32(1), Int32(1)))
-blockIdx() = (x = ST[][1],); blockDim() = (x = ST[][2],); threadIdx() = (x = ST[][3],)
+const ST = Ref((Int32(1), Int32(1), Int32(1), Int32(1)))   # block x, block y, threads per block, thread x
+blockIdx() = (x = ST[][1], y = ST[][2]); blockDim() = (x = ST[][3],); threadIdx() = (x = ST[][4],)
 const CuArray = Array
 allowscalar(::Bool) = nothing
 synchronize() = nothing
@@ -16,8 +16,9 @@ macro cuda(args...)
     f = call.args[1]; as = call.args[2:end]
     quote
         local T = $(esc(th)); local B = $(esc(bl))
-        for b in 1:B, t in 1:T
-            $(@__MODULE__).ST[] = (Int32(b), Int32(T), Int32(t))
+        local BX, BY = B isa Tuple ? B : (B, 1)
+        for by in 1:BY, bx in 1:BX, t in 1:T
+            $(@__MODULE__).ST[] = (Int32(bx), Int32(by), Int32(T), Int32(t))
             $(esc(f))($(map(esc, as)...))
         end
     end
