@@ -77,7 +77,10 @@ The 70 µs of the JAX kernels is close to the memory limit of the GPU. The gathe
 - It is 92 µs when the zero goes to a third array. It is 164 µs when both loads come before both stores in the source.
 - So the order of the store to the array just read decides the time. The mechanism is a hypothesis, not a measurement (see below).
 
-## Estimates for the solver (not measured in the solver)
+## Estimates for the solver (measured later: see `results/mg2d_zero_last_2026-12-07`)
+
+The solver test of 2026-12-07 gave a larger gain than these estimates: script T 14.23 -> 9.17 ms and script L 13.57 -> 10.02 ms at n2047. The patch moved the store in 59 kernels per script, not only in the types estimated here.
+
 
 The estimates use the in-solver times of job MGP1 (n2047, per call) and the ratio of the isolated kernels.
 - Script T: 21 scatter kernels at level 1 take 7.37 ms. With the ratio 163/344, they take about 3.5 ms. The gain is about 3.9 ms of 13.99 ms. The 3 kernels with 5 atomic adds were not tested alone.
@@ -88,7 +91,7 @@ The estimates use the in-solver times of job MGP1 (n2047, per call) and the rati
 
 ## What the results do not show
 
-- No solver run. The gain in the solver is an estimate. The kernels at the coarser levels, the prolongation reverse, the restriction reverse and the start kernel were not tested.
+- No solver run in this test (see the later test in `results/mg2d_zero_last_2026-12-07`). The gain in the solver is an estimate here. The kernels at the coarser levels, the prolongation reverse, the restriction reverse and the start kernel were not tested.
 - The reason for the slow store order. A possible reason is that a store to an address that a load of the same thread still waits for blocks the later loads and atomic adds of that thread. I did not test this.
 - A move of the store is correct only if no later statement of the thread reads or writes the same array. The 3 kernels that I changed satisfy this. I did not check a rule for all generated kernels.
 - One GPU (V100). At n511 the arrays fit in the L2 cache and no variant changes the time by more than 1 µs.
