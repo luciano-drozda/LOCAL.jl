@@ -91,7 +91,7 @@ def draw(readings, out):
     pos = {(0, 0): [0.10, 0.625, W, Hh], (0, 1): [0.58, 0.625, W, Hh], (1, 0): [0.10, 0.115, W, Hh], (1, 1): [0.58, 0.115, W, Hh]}
     ax = {k: fig.add_axes(v) for k, v in pos.items()}
     ser = lambda prog: [(READ[rd][0], READ[rd][1], rt[(rd, prog)]) for rd in readings]
-    tylim = max(2.3, 1.25 * max(max(v) for v in rt.values()))   # the same axis in every variant, for every reading that the script has read
+    tylim = max(2.3, 1.45 * max(max(v) for v in rt.values()))   # the same axis in every variant, for every reading that the script has read
     panel(ax[0, 0], ser("primal"), "Forward pass", tylim, "time / JAX (jit) time", True, F_BAR=F_BAR, legend_loc="upper right")
     panel(ax[0, 1], ser("adjoint"), "Adjoint", tylim, F_BAR=F_BAR)
     panel(ax[1, 0], [(f"STADE, config {CFG} (Float32)", MEM_COLOR, mem["primal"])], "Forward pass", 1.5, "GPU memory / JAX (jit) memory", True, memory=True)

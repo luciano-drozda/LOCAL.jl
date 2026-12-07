@@ -1,0 +1,7 @@
+stade	Tz	mg2d_poisson	-	time,mem_primal,mem_adjoint
+stade	Tz	mg2d_poisson	bench_n511	prof_primal_nr,prof_adjoint_nr,thr_primal,thr_adjoint
+stade	Tz	mg2d_poisson	bench_n1023	prof_primal_nr,prof_adjoint_nr,thr_primal,thr_adjoint
+stade	Tz	mg2d_poisson	bench_n2047	prof_primal_nr,prof_adjoint_nr,thr_primal,thr_adjoint
+jax	J32	mg2d_poisson	bench_n511	time,mem_primal,mem_adjoint,prof_primal,prof_adjoint,thr_primal,thr_adjoint
+jax	J32	mg2d_poisson	bench_n1023	time,mem_primal,mem_adjoint,prof_primal,prof_adjoint,thr_primal,thr_adjoint
+jax	J32	mg2d_poisson	bench_n2047	time,mem_primal,mem_adjoint,prof_primal,prof_adjoint,thr_primal,thr_adjoint
