@@ -9192,9 +9192,9 @@ function cgen_mod_reduce_body(body::Vector{NamedTuple}, env0::Dict{Symbol,Any})
 end
 
 # the ingested kernel with its scatter loops in gather form (see above). `level` 0 or false returns it unchanged, 1 is the gather form alone, 2 adds the zero-fold, 3 adds the periodic permutations,
-# the reset scalars and the range reduction of the periodic neighbour (2 is the v0.4.51 text), 4 the carry fold, 5 the horizontal fusion, 6 the loops over a framed grid; `true` is 6 (5 is the earlier text)
+# the reset scalars and the range reduction of the periodic neighbour (2 is the v0.4.51 text), 4 the carry fold, 5 the horizontal fusion, 6 the loops over a framed grid (opt-in: `true` is 5, because on the V100 the multigrid adjoint is slower at n511 and n1023 and 1.6 to 4.3 % faster at n2047 with level 6)
 function cgen_gather_stencil(gk, level)
-    lv = level === true ? 6 : level === false ? 0 : Int(level)
+    lv = level === true ? 5 : level === false ? 0 : Int(level)
     g = gk
     if lv > 0
         ctx = lv >= 3 ? (resets = cgen_gather_resets(gk.body), odefs = cgen_gather_outer_defs(gk.body), framed = lv >= 6, recs = Dict{Symbol,Any}(), folds = Dict{Symbol,Any}()) : nothing

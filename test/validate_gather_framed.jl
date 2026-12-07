@@ -505,7 +505,7 @@ function gf_offload_check(path::String, mode::Symbol, fuse::Bool, scratch::Strin
     host = 0
     total = 0
     for e in STADE.io_read_kernel_bundle(out)
-        g = STADE.stade_gpu(e, STADE.cgen_backend_cuda(); inbounds = false, dead_scalars = false, split_reduce = 0, contraction = 0)
+        g = STADE.stade_gpu(e, STADE.cgen_backend_cuda(); inbounds = false, dead_scalars = false, split_reduce = 0, contraction = 0, gather_stencil = 6)
         host += gf_host_loops(g.host, "__gf_")
         total += sum(Int[occursin("__gf_", string(k)) for k in g.kernels]; init = 0)
     end
@@ -518,7 +518,7 @@ function gf_offload_file_check(path::String, mode::Symbol, scratch::String)
     gen = mode == :adjoint ? STADE.stade_adjoint_file : STADE.stade_hvp_file
     mode == :adjoint ? gen(path, base * "_b.jl"; keep_push_pop = false, fuse_ii_loops = true, primal_outputs = false) :
                        gen(path, base * "_b.jl"; keep_push_pop = false, fuse_ii_loops = true)
-    STADE.stade_cuda_file(base * "_b.jl", base * "_c.jl"; fresh_gradient = true)
+    STADE.stade_cuda_file(base * "_b.jl", base * "_c.jl"; fresh_gradient = true, gather_stencil = 6)
     host = 0
     dev = 0
     for e in Meta.parseall(read(base * "_c.jl", String)).args
@@ -585,11 +585,24 @@ function gf_corpus_checks(dir::String; names = nothing, fuses = (false, true), m
     return bad
 end
 
+# the level: `true` is 5 (no framed loop), 6 gives the framed loop
+function gf_level_checks()
+    bad = 0
+    check(ok, msg) = (println(rpad(ok ? "ok" : "FAIL", 6), msg); flush(stdout); ok || (bad += 1))
+    gk = STADE.cgen_ingest(Meta.parse(gf_loop2("idx = 1:n1 * n1", GF_J)))
+    n5 = gf_count_framed(STADE.cgen_gather_stencil(gk, true).body)
+    n6 = gf_count_framed(STADE.cgen_gather_stencil(gk, 6).body)
+    n7 = gf_count_framed(STADE.cgen_gather_stencil(gk, 5).body)
+    check(n5 == 0 && n7 == 0 && n6 == 1, "gather_stencil = true is level 5 (framed loops $(n5), want 0; level 5: $(n7), want 0; level 6: $(n6), want 1)")
+    return bad
+end
+
 function validate_gather_framed(; phases = (:units, :corpus, :offload, :sabotage), slice = 1:typemax(Int), dir = joinpath(@__DIR__, "val-corpus"), names = nothing)
     bad = 0
     if :units in phases
         println("-- units")
         bad += gf_unit_checks()
+        bad += gf_level_checks()
     end
     if :corpus in phases
         println("-- corpus")
@@ -603,6 +616,7 @@ function validate_gather_framed(; phases = (:units, :corpus, :offload, :sabotage
         println("-- sabotage")
         text = read(joinpath(abspath(joinpath(@__DIR__, "..")), "src", "STADE.jl"), String)
         cases = [
+            ("true means level 6", "lv = level === true ? 5 :", "lv = level === true ? 6 :"),
             ("the loop may start above 1", "    (amin == 1) || return nothing\n    odefs = ctx.odefs\n", "    odefs = ctx.odefs\n"),
             ("the box is not compared with the loop length", "    fac(amax) == sort(total) || return nothing\n    catom = ", "    catom = "),
             ("a scalar assigned twice differently is taken as stable", "cs = Any[canon(d) for d in defs[e]]\n                (all(!isnothing, cs) && all(==(cs[1]), cs)) && (r = cs[1])\n            end\n            delete!(busy, e)\n            return memo[e] = r\n        end\n        e isa Expr || return e\n        args = Any[canon(a)", "cs = Any[canon(d) for d in defs[e]]\n                (all(!isnothing, cs)) && (r = cs[1])\n            end\n            delete!(busy, e)\n            return memo[e] = r\n        end\n        e isa Expr || return e\n        args = Any[canon(a)"),
