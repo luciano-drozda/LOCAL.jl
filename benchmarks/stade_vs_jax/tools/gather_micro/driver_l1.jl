@@ -114,6 +114,100 @@ function k_r3!(fb, hh, ub, nv)
     return nothing
 end
 
+# ---- probes of the residual kernel (timing only, except pf which has the function of the residual kernel) ----
+# 2D launch over the interior; the arguments differ in what the thread reads and writes.
+macro pinterior(body)   # defines i, j, p for the interior cell of the thread; the body uses them
+    esc(quote
+        n = nval(nv); ld = n + 2
+        i = (blockIdx().x - 1) * blockDim().x + threadIdx().x
+        j = blockIdx().y
+        if i > n
+            return nothing
+        end
+        p = j * ld + i + 1
+        $body
+        return nothing
+    end)
+end
+k_pa!(fb, hh, ub, nv) = @pinterior(@inbounds fb[p] = fb[p] + hh * (0.2f0 * ub[p]))            # reads ub, read-modify-write of fb
+k_pb!(fb, hh, ub, nv) = @pinterior(@inbounds ub[p] = 0.0f0 * ub[p])                           # read-modify-write of ub
+k_pc!(fb, hh, ub, nv) = @pinterior(@inbounds ub[p] = 0.0f0)                                   # write of ub only
+k_ph!(tb, ub, nv) = @pinterior(@inbounds tb[p] = tb[p] + ub[p])                               # the traffic of the gather, interior threads only
+# the residual kernel with rows of n + 1 elements (aligned for n = 2047) instead of ld = n + 2
+function k_pe!(fb, hh, ub, nv)
+    n = nval(nv)
+    i = (blockIdx().x - 1) * blockDim().x + threadIdx().x
+    j = blockIdx().y
+    if i > n
+        return nothing
+    end
+    p = j * (n + 1) + i
+    @inbounds begin
+        old = ub[p]; ub[p] = zero(old); fb[p] = fb[p] + hh * (0.2f0 * old)
+    end
+    return nothing
+end
+# the residual kernel as a 1D launch over all ld * ld cells with the interior test (same function as the generated kernel)
+function k_pf!(fb, hh, ub, nv)
+    n = nval(nv); ld = n + 2
+    q = (blockIdx().x - 1) * blockDim().x + threadIdx().x
+    if q > ld * ld
+        return nothing
+    end
+    u = q - 1; i = mod(u, ld); j = div(u, ld)
+    if (i >= 1) & (i <= n) & (j >= 1) & (j <= n)
+        @inbounds begin
+            old = ub[q]; ub[q] = zero(old); fb[q] = fb[q] + hh * (0.2f0 * old)
+        end
+    end
+    return nothing
+end
+
+# more probes of the residual kernel (timing only)
+const PADFB = Ref{Any}(nothing)     # an array of N + 16384 elements, so that fb can be read at an offset
+function k_pg!(fb, hh, ub, nv, ::Val{K}) where {K}    # the residual kernel with fb at an offset of K elements
+    n = nval(nv); ld = n + 2
+    i = (blockIdx().x - 1) * blockDim().x + threadIdx().x
+    j = blockIdx().y
+    if i > n
+        return nothing
+    end
+    p = j * ld + i + 1
+    @inbounds begin
+        old = ub[p]; ub[p] = zero(old); fb[p + K] = fb[p + K] + hh * (0.2f0 * old)
+    end
+    return nothing
+end
+k_pi!(fb, hh, ub, nv) = @pinterior(@inbounds begin; old = ub[p]; f0 = fb[p]; ub[p] = zero(old); fb[p] = f0 + hh * (0.2f0 * old); end)   # both loads before the stores
+k_pj!(fb, hh, ub, nv) = @pinterior(@inbounds begin; old = ub[p]; ub[p] = zero(old); fb[p] = hh * (0.2f0 * old); end)                       # fb written, not read
+k_pk!(fb, hh, ub, tb, nv) = @pinterior(@inbounds begin; old = ub[p]; tb[p] = zero(old); fb[p] = fb[p] + hh * (0.2f0 * old); end)           # the zero goes to a third array
+
+# what is written to ub in the residual kernel: Val(0) zero, Val(1) one, Val(2) the value just read, Val(3) half of it, Val(4) zero but after the update of fb
+@inline wval(::Val{0}, old) = zero(old)
+@inline wval(::Val{1}, old) = one(old)
+@inline wval(::Val{2}, old) = old
+@inline wval(::Val{3}, old) = 0.5f0 * old
+function k_pm!(fb, hh, ub, nv, ::Val{M}) where {M}
+    n = nval(nv); ld = n + 2
+    i = (blockIdx().x - 1) * blockDim().x + threadIdx().x
+    j = blockIdx().y
+    if i > n
+        return nothing
+    end
+    p = j * ld + i + 1
+    @inbounds begin
+        old = ub[p]
+        if M == 4
+            fb[p] = fb[p] + hh * (0.2f0 * old)
+            ub[p] = zero(old)
+        else
+            ub[p] = wval(Val(M), old)
+            fb[p] = fb[p] + hh * (0.2f0 * old)
+        end
+    end
+    return nothing
+end
+
 # Floor kernels. R2 reads two arrays and writes one over the cells of the array, 1D launch (the traffic of the gather: tb read, ub read, tb written).
 function k_r2!(tb, ub, nv)
     n = nval(nv); ld = n + 2
@@ -166,6 +260,21 @@ end
 add!("r3_plain_2d_T256", "r", "hand_runtime", (fb, tb, ub, hh, n) -> @l2(256, n, n, k_r3!(fb, hh, ub, n)))
 add!("r3_plain_2d_T128", "r", "hand_runtime", (fb, tb, ub, hh, n) -> @l2(128, n, n, k_r3!(fb, hh, ub, n)))
 add!("r3c_plain_2d_const_T256", "r", "hand_const", (fb, tb, ub, hh, n) -> @l2(256, n, n, k_r3!(fb, hh, ub, Val(n))))
+add!("pa_read_ub_rmw_fb_T256", "probe", "probe", (fb, tb, ub, hh, n) -> @l2(256, n, n, k_pa!(fb, hh, ub, n)))
+add!("pb_rmw_ub_T256", "probe", "probe", (fb, tb, ub, hh, n) -> @l2(256, n, n, k_pb!(fb, hh, ub, n)))
+add!("pc_write_ub_T256", "probe", "probe", (fb, tb, ub, hh, n) -> @l2(256, n, n, k_pc!(fb, hh, ub, n)))
+add!("ph_gather_traffic_interior_T256", "probe", "probe", (fb, tb, ub, hh, n) -> @l2(256, n, n, k_ph!(tb, ub, n)))
+add!("pe_residual_rows_n_plus_1_T256", "probe", "probe", (fb, tb, ub, hh, n) -> @l2(256, n, n, k_pe!(fb, hh, ub, n)))
+add!("pf_residual_1d_all_cells_T256", "r", "hand_runtime", (fb, tb, ub, hh, n) -> @l1(256, (n + 2) * (n + 2), k_pf!(fb, hh, ub, n)))
+for K in (0, 32, 256, 1024, 4096, 16384)
+    add!("pg_fb_offset_$(K)_T256", "probe", "probe", (fb, tb, ub, hh, n) -> @l2(256, n, n, k_pg!(PADFB[], hh, ub, n, Val(K))))
+end
+add!("pi_loads_first_T256", "probe", "probe", (fb, tb, ub, hh, n) -> @l2(256, n, n, k_pi!(fb, hh, ub, n)))
+add!("pj_fb_write_only_T256", "probe", "probe", (fb, tb, ub, hh, n) -> @l2(256, n, n, k_pj!(fb, hh, ub, n)))
+add!("pk_zero_to_third_array_T256", "probe", "probe", (fb, tb, ub, hh, n) -> @l2(256, n, n, k_pk!(fb, hh, ub, tb, n)))
+for M in (0, 1, 2, 3, 4)
+    add!("pm_write_mode_$(M)_T256", "probe", "probe", (fb, tb, ub, hh, n) -> @l2(256, n, n, k_pm!(fb, hh, ub, n, Val(M))))
+end
 # floors (not exact): same traffic as the gather, without the tests
 for T in (128, 256)
     add!("r2_floor_two_in_one_out_T$T", "floor", "floor", (fb, tb, ub, hh, n) -> @l1(T, (n + 2) * (n + 2), k_r2!(tb, ub, n)))
@@ -181,6 +290,7 @@ function forms_for(n)
 end
 # the oracle of the fold part: the generated fold kernel of the script M, 256 threads
 run_fold_oracle!(fb, tb, ub, hh, n) = @l1(256, ng(n), k_f0!(fb, hh, n + 2, n, 0, tb, ub))
+run_scat_oracle!(fb, tb, ub, hh, n) = @l1(256, n * n, k_s0!(fb, hh, n + 2, n, 0, tb, ub))
 run_res_oracle!(fb, tb, ub, hh, n) = @l1(256, n * n, k_r0!(fb, hh, n + 2, n, 0, ub))
 
 function stats(ts)
@@ -197,6 +307,7 @@ for n in parse.(Int, split(get(ENV, "GM_SIZES", "511,1023,2047"), ","))
     fb0 = rand(Float32, N); tb0 = rand(Float32, N); ub0 = rand(Float32, N)      # the frame cells hold values too
     dfb0, dtb0, dub0 = CuArray(fb0), CuArray(tb0), CuArray(ub0)
     dfb, dtb, dub = similar(dfb0), similar(dtb0), similar(dub0)
+    PADFB[] = CuArray(rand(Float32, N + 16384))
     reset!() = (copyto!(dfb, dfb0); copyto!(dtb, dtb0); copyto!(dub, dub0); CUDA.synchronize())
     # Float64 reference of the gather part (tb += scatter of ub), from core.jl
     rfb = Float64.(fb0); rtb = Float64.(tb0); rub = Float64.(ub0)
@@ -206,6 +317,8 @@ for n in parse.(Int, split(get(ENV, "GM_SIZES", "511,1023,2047"), ","))
     ofb, oub = Array(dfb), Array(dub)
     reset!(); run_res_oracle!(dfb, dtb, dub, hh, n); CUDA.synchronize()
     rofb, roub = Array(dfb), Array(dub)
+    reset!(); run_scat_oracle!(dfb, dtb, dub, hh, n); CUDA.synchronize()
+    sofb, sotb, soub = Array(dfb), Array(dtb), Array(dub)
     for fm in forms_for(n)
         f = Dict{String,Any}("part" => fm.part, "kind" => fm.kind)
         reset!(); fm.f(dfb, dtb, dub, hh, n); CUDA.synchronize()
@@ -213,6 +326,8 @@ for n in parse.(Int, split(get(ENV, "GM_SIZES", "511,1023,2047"), ","))
             f["relL1_tb_vs_float64"] = relL1(Array(dtb), rtb)
         elseif fm.part == "f"
             f["relL1_ub_vs_oracle"] = relL1(Array(dub), Float64.(oub)); f["relL1_fb_vs_oracle"] = relL1(Array(dfb), Float64.(ofb))
+        elseif fm.part == "s"
+            f["relL1_ub_vs_oracle"] = relL1(Array(dub), Float64.(soub)); f["relL1_fb_vs_oracle"] = relL1(Array(dfb), Float64.(sofb)); f["relL1_tb_vs_oracle"] = relL1(Array(dtb), Float64.(sotb))
         elseif fm.part == "r"
             f["relL1_ub_vs_oracle"] = relL1(Array(dub), Float64.(roub)); f["relL1_fb_vs_oracle"] = relL1(Array(dfb), Float64.(rofb))
         end

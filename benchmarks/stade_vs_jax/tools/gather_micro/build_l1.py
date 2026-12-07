@@ -45,6 +45,23 @@ def merge_ifs(k):
     return "\n".join(out), n
 
 G = grab(srcL, 67); R = grab(srcL, 68); F = grab(srcM, 68)
+# the scatter kernel of the control (script T): the reverse of one relaxation sweep, 6 atomic adds
+tpath = sys.argv[5] if len(sys.argv) > 5 else os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "mg2d_poisson_T_level5.jl")
+S0 = grab(open(tpath).read().split("\n"), 67)
+assert S0.count("CUDA.@atomic") == 6 and "ub[p] = 0.0f0" in S0, "kernel b_67 of T is not the scatter kernel"
+
+Rp_ = R.replace("CUDA.@atomic ", "")
+
+def zero_last(k):
+    """Moves the store of the zero (`x[p] = 0.0f0`) from its place after the load to the end of the kernel, before the last `return nothing`."""
+    L = k.split("\n")
+    idx = [i for i, l in enumerate(L) if re.match(r"^\s*\w+\[p\] = 0\.0f0$", l)]
+    assert len(idx) == 1, idx
+    z = L.pop(idx[0])
+    last = max(i for i, l in enumerate(L) if l.strip() == "return nothing")
+    ind = L[last][:len(L[last]) - len(L[last].lstrip())]
+    L.insert(last, ind + z.strip())
+    return "\n".join(L)
 # checks on what was copied: the gather kernel has no atomic add and reads ub only; the fold kernel has no atomic add; the residual kernel has one
 assert "CUDA.@atomic" not in G and "__gf_1" in G and G.count("ub[") >= 5, "kernel b_67 of L is not the gather kernel"
 assert "CUDA.@atomic" not in F and "__gf_2" in F and "tb[__gf_2 + ld1]" in F, "kernel b_68 of M is not the fold kernel"
@@ -59,7 +76,9 @@ gen = ["# ---- kernels copied from the generated scripts ----",
 # bisection variants of the generated kernels: m = the 4 nested tests of each contribution merged into one test; p = plain add in place of the atomic add.
 # (A variant without the flat-index test was tried on the CPU stand-in and gives wrong results: that test is the upper bound of the row index.)
 Gm, m1 = merge_ifs(G); Fm, m2 = merge_ifs(F); assert m1 == 5 and m2 == 6, (m1, m2)
-Rp = R.replace("CUDA.@atomic ", ""); assert "CUDA.@atomic" not in Rp and Rp != R
+Rp = Rp_; assert "CUDA.@atomic" not in Rp and Rp != R
+gen += ["# scatter kernel b_67 of the script T (the control), and the variants with the store of the zero at the end of the kernel",
+        rename(S0, 67, "k_s0!"), rename(zero_last(S0), 67, "k_s0e!"), rename(zero_last(R), 68, "k_r0e!"), rename(zero_last(Rp_), 68, "k_r0pe!")]
 gen += ["# bisection variants (same arguments as the generated kernels)",
         rename(Gm, 67, "k_g0m!"), rename(Fm, 68, "k_f0m!"), rename(Rp, 68, "k_r0p!")]
 for n in sizes:
@@ -73,6 +92,10 @@ for T in (128, 256, 512):
     v.append('add!("g0_generated_T%d", "g", "generated_runtime", (fb, tb, ub, hh, n) -> @l1(%d, ng(n), k_g0!(n + 2, n, 0, tb, ub)))' % (T, T))
     v.append('add!("f0_generated_T%d", "f", "generated_runtime", (fb, tb, ub, hh, n) -> @l1(%d, ng(n), k_f0!(fb, hh, n + 2, n, 0, tb, ub)))' % (T, T))
 v.append('add!("r0_generated_T256", "r", "generated_runtime", (fb, tb, ub, hh, n) -> @l1(256, n * n, k_r0!(fb, hh, n + 2, n, 0, ub)))')
+v.append('add!("s0_T_scatter_generated_T256", "s", "generated_runtime", (fb, tb, ub, hh, n) -> @l1(256, n * n, k_s0!(fb, hh, n + 2, n, 0, tb, ub)))')
+v.append('add!("s0e_T_scatter_zero_last_T256", "s", "generated_variant", (fb, tb, ub, hh, n) -> @l1(256, n * n, k_s0e!(fb, hh, n + 2, n, 0, tb, ub)))')
+v.append('add!("r0e_residual_zero_last_T256", "r", "generated_variant", (fb, tb, ub, hh, n) -> @l1(256, n * n, k_r0e!(fb, hh, n + 2, n, 0, ub)))')
+v.append('add!("r0pe_residual_plain_zero_last_T256", "r", "generated_variant", (fb, tb, ub, hh, n) -> @l1(256, n * n, k_r0pe!(fb, hh, n + 2, n, 0, ub)))')
 for nm in ("g0m",):
     v.append('add!("%s_generated_variant_T256", "g", "generated_variant", (fb, tb, ub, hh, n) -> @l1(256, ng(n), k_%s!(n + 2, n, 0, tb, ub)))' % (nm, nm))
 for nm in ("f0m",):
