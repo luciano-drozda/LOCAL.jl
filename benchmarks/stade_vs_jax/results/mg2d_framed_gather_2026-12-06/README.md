@@ -43,10 +43,11 @@ Grid level 1 (kernels with at least 8000 blocks), by the mean time of one launch
 | L | 6 | 2.19 ms | 15 | 2.90 ms | 36 | 2.89 ms |
 | M | 12 | 4.51 ms | 15 | 2.35 ms | 24 | 1.69 ms |
 
-In T, the 21 reverse relaxation kernels (atomic adds) take 351 µs each. In L, 15 of them become gather kernels of about 193 µs each (1.8 times faster).
-But the split makes extra kernels: the residual loops that remain after the gather loops. Under 100 µs the time grows from 1.40 to 2.89 ms in L.
+In T, the 21 reverse relaxation kernels (atomic adds) take 351 µs each. In L, 15 of them become two kernels each: a gather kernel (99 µs, no atomic add) and a residual kernel (193 µs, one atomic add on `fb`).
+The 15 gather kernels are in the "under 100 µs" column and the 15 residual kernels are in the "100 to 300 µs" column. The time under 100 µs grows from 1.40 to 2.89 ms in L.
 6 kernels in L (12 in M) still take 300 to 450 µs. The next section names them. The net gain at grid level 1 is 0.8 ms (L) and 0.2 ms (M).
-So the gather halves the time of the kernels that it converts, and the extra launches and the unconverted kernels use most of that gain.
+One sweep takes 99 + 193 = 292 µs in L against 351 µs in T. The residual kernel, not the gather kernel, uses most of the gain.
+**Correction (2026-12-07).** The first version of this README said that the 15 converted kernels are gather kernels of 193 µs. That was wrong. I matched the kernel names of the trace to the bodies in the scripts: the 193 µs kernels are the residual kernels, and the gather kernels take 99 µs. See `../mg2d_level1_2026-12-07/README.md`.
 
 ## The kernels that stay at 300 to 450 µs (n2047, job MGP1)
 
@@ -56,7 +57,7 @@ I matched the kernel names of the trace to the generated scripts. Times are the 
 |---|---|---|---:|---:|
 | L, M | `b_164` (L), `b_150` (M) | Reverse of the residual `r = f - A u`. It reads `rb[p]`, sets it to 0, and scatters to `fb[p]` and to 5 cells of `ub`. | 6 | 1.11 ms (371 µs) |
 | L, M | `b_73` (L), `b_72` (M) | Reverse of the prolongation. It reads `tb[p]`, and adds to `ub[p]` and to 4 coarse cells (`__stade_wa_runs!`). | 1 + 4 runs | 1.07 ms (358 µs) |
-| M only | `b_68`, `b_152` | Gather kernels with the fold. They are converted loops. They take 387 µs, twice the 193 µs of the gather kernel in L. | 0 | 1.16 ms each |
+| M only | `b_68`, `b_152` | Gather kernels with the fold. They are converted loops. They take 387 µs, four times the 99 µs of the gather kernel in L. | 0 | 1.16 ms each |
 
 So the 6 kernels of L are the residual reverse and the prolongation reverse. They are scatters that level 6 does not convert.
 The 12 kernels of M are the same 6 and the 6 fold gather kernels. The fold makes the gather kernel slower, and this explains why M gains less than L.
@@ -64,8 +65,7 @@ The start kernel `b_66` (745 µs, 1 launch per call, 7 atomic adds) holds the no
 In L, the grid level 1 kernels add up to about 8.7 ms of the 13.3 ms. The other 4.6 ms (by subtraction) are in the coarser grids. I did not split those.
 
 Estimate for a gather of the residual reverse, from the measured rates:
-- The gather kernel takes 193 µs against 371 µs for the scatter. A residual gather needs a second kernel, because the loop sets `rb[p]` to 0 and the neighbors read it. The extra kernels in L cost up to 100 µs each.
-- The gain is 0.24 ms per call with the extra kernel and 0.53 ms without it. This is 2 to 4 % of 13.6 ms.
+- This estimate used 193 µs as the time of a gather kernel. That was wrong (see the correction above). It is not used any more. A residual gather needs a second kernel, because the loop sets `rb[p]` to 0 and the neighbors read it.
 - The prolongation reverse is a scatter to coarse cells, not a framed stencil. Level 6 does not apply to it, and I have no measured rate for its gather form. A halving would give 0.5 ms at most.
 
 ## A defect found on the way (fixed in v0.8.38)

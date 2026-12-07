@@ -29,6 +29,21 @@ def const_version(k, name, n):
         body = re.sub(r"\b%s\b" % var, val, body)
     return "function %s(%s)\n%s" % (name, ", ".join(args), body)
 
+def merge_ifs(k):
+    """Turns each chain of 4 nested `if` lines into one `if (a) & (b) & (c) & (d)` (no short circuit), with the same body."""
+    L = k.split("\n"); out = []; i = 0; n = 0
+    while i < len(L):
+        if i + 3 < len(L) and all(L[i + d].strip().startswith("if ") for d in range(4)):
+            conds = [L[i + d].strip()[3:] for d in range(4)]
+            j = i + 4; body = []
+            while not all(L[j + d].strip() == "end" for d in range(4)):
+                body.append(L[j]); j += 1
+            ind = L[i][:len(L[i]) - len(L[i].lstrip())]
+            out.append(ind + "if " + " & ".join("(%s)" % c for c in conds)); out += body; out.append(ind + "end"); i = j + 4; n += 1
+        else:
+            out.append(L[i]); i += 1
+    return "\n".join(out), n
+
 G = grab(srcL, 67); R = grab(srcL, 68); F = grab(srcM, 68)
 # checks on what was copied: the gather kernel has no atomic add and reads ub only; the fold kernel has no atomic add; the residual kernel has one
 assert "CUDA.@atomic" not in G and "__gf_1" in G and G.count("ub[") >= 5, "kernel b_67 of L is not the gather kernel"
@@ -41,6 +56,14 @@ gen = ["# ---- kernels copied from the generated scripts ----",
        rename(F, 68, "k_f0!"),
        "# R: residual kernel b_68 of the script L (zero of ub and the own term of fb, one atomic add): the second kernel of the split in L",
        rename(R, 68, "k_r0!")]
+# bisection variants of the generated kernels: m = the 4 nested tests of each contribution merged into one test; p = plain add in place of the atomic add.
+# (A variant without the flat-index test was tried on the CPU stand-in and gives wrong results: that test is the upper bound of the row index.)
+Gm, m1 = merge_ifs(G); Fm, m2 = merge_ifs(F); assert m1 == 5 and m2 == 6, (m1, m2)
+Rp = R.replace("CUDA.@atomic ", ""); assert "CUDA.@atomic" not in Rp and Rp != R
+gen += ["# bisection variants (same arguments as the generated kernels)",
+        rename(Gm, 67, "k_g0m!"), rename(Fm, 68, "k_f0m!"), rename(Rp, 68, "k_r0p!")]
+for n in sizes:
+    gen += [const_version(rename(Fm, 68, "x"), "k_f0m_n%d!" % n, n), const_version(rename(Gm, 67, "x"), "k_g0m_n%d!" % n, n), const_version(rename(Rp, 68, "x"), "k_r0p_n%d!" % n, n), const_version(rename(R, 68, "x"), "k_r0_n%d!" % n, n)]
 for n in sizes:
     gen += ["# constants for n = %d" % n, const_version(G, "k_g0_n%d!" % n, n), const_version(F, "k_f0_n%d!" % n, n)]
 gen = "\n".join(gen) + "\n"
@@ -50,6 +73,16 @@ for T in (128, 256, 512):
     v.append('add!("g0_generated_T%d", "g", "generated_runtime", (fb, tb, ub, hh, n) -> @l1(%d, ng(n), k_g0!(n + 2, n, 0, tb, ub)))' % (T, T))
     v.append('add!("f0_generated_T%d", "f", "generated_runtime", (fb, tb, ub, hh, n) -> @l1(%d, ng(n), k_f0!(fb, hh, n + 2, n, 0, tb, ub)))' % (T, T))
 v.append('add!("r0_generated_T256", "r", "generated_runtime", (fb, tb, ub, hh, n) -> @l1(256, n * n, k_r0!(fb, hh, n + 2, n, 0, ub)))')
+for nm in ("g0m",):
+    v.append('add!("%s_generated_variant_T256", "g", "generated_variant", (fb, tb, ub, hh, n) -> @l1(256, ng(n), k_%s!(n + 2, n, 0, tb, ub)))' % (nm, nm))
+for nm in ("f0m",):
+    v.append('add!("%s_generated_variant_T256", "f", "generated_variant", (fb, tb, ub, hh, n) -> @l1(256, ng(n), k_%s!(fb, hh, n + 2, n, 0, tb, ub)))' % (nm, nm))
+v.append('add!("r0p_generated_plain_T256", "r", "generated_variant", (fb, tb, ub, hh, n) -> @l1(256, n * n, k_r0p!(fb, hh, n + 2, n, 0, ub)))')
+for n in sizes:
+    v.append('n == %d && add!("f0mc_generated_variant_const_T256", "f", "generated_const", (fb, tb, ub, hh, n) -> @l1(256, ng(n), k_f0m_n%d!(fb, hh, tb, ub)))' % (n, n))
+    v.append('n == %d && add!("g0mc_generated_variant_const_T256", "g", "generated_const", (fb, tb, ub, hh, n) -> @l1(256, ng(n), k_g0m_n%d!(tb, ub)))' % (n, n))
+    v.append('n == %d && add!("r0c_generated_const_T256", "r", "generated_const", (fb, tb, ub, hh, n) -> @l1(256, n * n, k_r0_n%d!(fb, hh, ub)))' % (n, n))
+    v.append('n == %d && add!("r0pc_generated_plain_const_T256", "r", "generated_const", (fb, tb, ub, hh, n) -> @l1(256, n * n, k_r0p_n%d!(fb, hh, ub)))' % (n, n))
 for n in sizes:
     for T in (128, 256, 512):
         v.append('n == %d && add!("g0c_generated_const_T%d", "g", "generated_const", (fb, tb, ub, hh, n) -> @l1(%d, ng(n), k_g0_n%d!(tb, ub)))' % (n, T, T, n))

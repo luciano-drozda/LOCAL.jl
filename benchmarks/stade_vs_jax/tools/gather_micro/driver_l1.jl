@@ -96,6 +96,24 @@ function k_f3!(fb, hh, ub, tb, nv)
     return nothing
 end
 
+# R3: the residual kernel of the script L (zero of the interior of ub, own term into fb) as a 2D launch over the interior, plain add.
+# One thread owns the cell, so no atomic add is needed.
+function k_r3!(fb, hh, ub, nv)
+    n = nval(nv); ld = n + 2
+    i = (blockIdx().x - 1) * blockDim().x + threadIdx().x
+    j = blockIdx().y
+    if i > n
+        return nothing
+    end
+    p = j * ld + i + 1
+    @inbounds begin
+        old = ub[p]
+        ub[p] = zero(old)
+        fb[p] = fb[p] + hh * (0.2f0 * old)
+    end
+    return nothing
+end
+
 # Floor kernels. R2 reads two arrays and writes one over the cells of the array, 1D launch (the traffic of the gather: tb read, ub read, tb written).
 function k_r2!(tb, ub, nv)
     n = nval(nv); ld = n + 2
@@ -145,6 +163,9 @@ for T in (128, 256, 512)
     add!("f3_compact_2d_T$T", "f", "hand_runtime", (fb, tb, ub, hh, n) -> @l2(T, n + 2, n + 2, k_f3!(fb, hh, ub, tb, n)))
     add!("f3c_compact_2d_const_T$T", "f", "hand_const", (fb, tb, ub, hh, n) -> @l2(T, n + 2, n + 2, k_f3!(fb, hh, ub, tb, Val(n))))
 end
+add!("r3_plain_2d_T256", "r", "hand_runtime", (fb, tb, ub, hh, n) -> @l2(256, n, n, k_r3!(fb, hh, ub, n)))
+add!("r3_plain_2d_T128", "r", "hand_runtime", (fb, tb, ub, hh, n) -> @l2(128, n, n, k_r3!(fb, hh, ub, n)))
+add!("r3c_plain_2d_const_T256", "r", "hand_const", (fb, tb, ub, hh, n) -> @l2(256, n, n, k_r3!(fb, hh, ub, Val(n))))
 # floors (not exact): same traffic as the gather, without the tests
 for T in (128, 256)
     add!("r2_floor_two_in_one_out_T$T", "floor", "floor", (fb, tb, ub, hh, n) -> @l1(T, (n + 2) * (n + 2), k_r2!(tb, ub, n)))
@@ -160,6 +181,7 @@ function forms_for(n)
 end
 # the oracle of the fold part: the generated fold kernel of the script M, 256 threads
 run_fold_oracle!(fb, tb, ub, hh, n) = @l1(256, ng(n), k_f0!(fb, hh, n + 2, n, 0, tb, ub))
+run_res_oracle!(fb, tb, ub, hh, n) = @l1(256, n * n, k_r0!(fb, hh, n + 2, n, 0, ub))
 
 function stats(ts)
     s = sort(ts); m = length(s)
@@ -182,6 +204,8 @@ for n in parse.(Int, split(get(ENV, "GM_SIZES", "511,1023,2047"), ","))
     # oracle of the fold part: the generated fold kernel of the script M, one call
     reset!(); run_fold_oracle!(dfb, dtb, dub, hh, n); CUDA.synchronize()
     ofb, oub = Array(dfb), Array(dub)
+    reset!(); run_res_oracle!(dfb, dtb, dub, hh, n); CUDA.synchronize()
+    rofb, roub = Array(dfb), Array(dub)
     for fm in forms_for(n)
         f = Dict{String,Any}("part" => fm.part, "kind" => fm.kind)
         reset!(); fm.f(dfb, dtb, dub, hh, n); CUDA.synchronize()
@@ -189,6 +213,8 @@ for n in parse.(Int, split(get(ENV, "GM_SIZES", "511,1023,2047"), ","))
             f["relL1_tb_vs_float64"] = relL1(Array(dtb), rtb)
         elseif fm.part == "f"
             f["relL1_ub_vs_oracle"] = relL1(Array(dub), Float64.(oub)); f["relL1_fb_vs_oracle"] = relL1(Array(dfb), Float64.(ofb))
+        elseif fm.part == "r"
+            f["relL1_ub_vs_oracle"] = relL1(Array(dub), Float64.(roub)); f["relL1_fb_vs_oracle"] = relL1(Array(dfb), Float64.(rofb))
         end
         reps = n >= 1023 ? 100 : 200
         for _ in 1:5; fm.f(dfb, dtb, dub, hh, n); end
