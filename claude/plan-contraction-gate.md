@@ -1,6 +1,6 @@
 # Plan: a generic route gate for adjoint contractions in STADE
 
-Date: 2026-12-10. Status: proposed. No code is written.
+Date: 2026-12-10. Status: the five decisions of section 7 are adopted. No code is written.
 
 ## 1. Purpose
 
@@ -66,18 +66,22 @@ The cause of the error is not known.
 
 Goal: find out which loop properties decide the winner. Do not guess from two kernels.
 
-1. Add one switch, in the style of the existing `STADE_TILE_LAYOUT` switch. The name is `STADE_TILE_GATE`.
-   - `0` (default): the present rule.
+1. Add one switch, in the style of the existing `STADE_TILE_LAYOUT` switch. The name is `STADE_TILE_GATE`. Decision 1 of section 7 adopts the switch.
+   - `0` (default in this phase): the present rule.
    - `1`: the tile count includes the split for every group.
 2. Check that the default output is byte-identical for every kernel of the GPU corpus. Use `test/dump_gpu_text.jl` before and after.
 3. List every kernel of the GPU corpus that has at least one twin-route group. Take the list from the offload report, not from memory. The known candidates are the kernels in `benchmarks/stade_vs_jax/kernels/nn/` (`mlp3`, `mlp3_push`, `mpnn_gather`, `transformer_block`, `unet2`, `conv3x3`, `conv3x3w`) and `fm_loss`.
 4. For each group, record: tile count, split count, length of the sum, number of residual atomic statements, additions per address, route chosen, kernel time with `STADE_TILE_GATE=0` and with `1`.
 5. Add width and batch sweeps for `mlp3` and `fm_loss`: width 32, 64, 128, 256 and batch 4096 to 65536. Add one convolution sweep and one gather sweep. A sweep tests the rule. It does not define it.
-6. Run on the V100, one job at a time. Use job names that start with `PF`. The login-node poller ignores names that start with `PROF`.
+6. Measure the noise before the comparison. Run the baseline job twice, on separate days or nodes if possible, and record the spread of the median of 20 runs. This spread sets the regression limit of section 6. (The two runs PF6 and PF7 gave 85.94 and 85.93 ms. That is one node and one hour. It is not enough.)
+7. Run on the V100, one job at a time. Use job names that start with `PF`. The login-node poller ignores names that start with `PROF`.
+
+Commit: the switch alone, with the byte-identity check, as the first version of this plan.
 
 Exit criteria:
 
 - A table with one row per group.
+- The measured noise spread.
 - A statement of which loop properties separate the groups where `1` wins from the groups where `0` wins.
 - If no property separates them, stop and report. Do not choose a threshold.
 
@@ -87,12 +91,15 @@ Exit criteria:
 2. Run each case twice: with the library path as the cluster sets it, and with the system CUDA library path removed from `LD_LIBRARY_PATH`.
 3. Record the result and the error text for each case.
 
-Exit criteria, two cases:
+Decision 4 of section 7 sets the action for each result:
 
-- The error depends on the library path. Then the cause is the environment. Write the fix in the cluster notes and do not change STADE.
+- The error depends on the library path. Then the cause is the environment. Fix the cluster setup (`cluster_env.sh`, so that the system CUDA path is not in `LD_LIBRARY_PATH`) and write the fix in the cluster notes. Do not add a guard to STADE. STADE cannot see the library path, and a guard would hide the defect.
 - The error depends on the shape. Then STADE needs a guard in the cuBLAS plan (`cgen_cublas_plan`). The guard uses the shape limit from the data. The route falls back to the tile twin when the guard fails.
+- Both factors matter. Do both of the above.
 
-### Phase 2. Give the seed kernel a split reduction for its residual atomics.
+Phase 1 runs before any route change that sends narrow shapes to cuBLAS. It may run in parallel with Phase 0.
+
+### Phase 2. Give the seed kernel a split reduction for its residual atomics. Own version.
 
 Goal: remove the reason for the exception.
 
@@ -108,13 +115,15 @@ Exit criteria:
 - The seed kernel time falls. If it does not fall, report this and keep the version unchanged.
 - mpnn_gather is not slower than before (3.4 ms is the old value with the split counted).
 
-### Phase 3. Change the gate.
+Commit: the seed kernel change alone. The gate is not changed in this version (decision 2 of section 7).
+
+### Phase 3. Change the gate. Own version.
 
 1. Use the result of Phase 0 to write the rule. When the seed kernel of Phase 2 is fast, the rule can count the split for every group. When Phase 0 shows an exception, the rule must name the loop property that causes it.
 2. Write the rule once, in one function, and call it from the CUDA and the JACC site.
 3. Write a comment that gives the rule in words and the data that support it.
 4. Keep the existing `okt` quarter rule unless Phase 0 shows that it is wrong.
-5. Remove the `STADE_TILE_GATE` switch when the new rule is the default, or keep it as a documented measuring switch. The owner decides (see section 7).
+5. Keep the `STADE_TILE_GATE` switch (decision 5 of section 7). The new rule is the default. The value `0` restores the old rule, in the way `STADE_CONV_GATHER=0` restores the code of v0.6.65. Document the switch in the manual. State in the comment that the tile counts and the 240-block target are V100 values, and that the switch allows a measurement on another GPU model.
 
 Exit criteria:
 
@@ -126,7 +135,7 @@ Exit criteria:
 1. Add the rule and its evidence to `claude/manual-stade-dev.md`.
 2. Update `benchmarks/flow_matching/README.md` with the new adjoint time.
 3. Save the result files of every job in the repository.
-4. Commit each phase on its own with the next version prefix.
+4. Commit each phase on its own. Use the next free version prefix at the time of the commit. With the last used prefix [v0.9.4], the expected order is: the switch of Phase 0 as [v0.9.5], the seed kernel of Phase 2 as [v0.9.6], and the gate of Phase 3 as [v0.9.7]. A guard from Phase 1, if needed, takes the next free number. (The recommendation in the chat named [v0.9.5] and [v0.9.6] for the seed kernel and the gate. The switch commit moves them by one.)
 
 ## 5. Tests
 
@@ -182,7 +191,7 @@ A change that has no reason is a defect.
 | Quantity | Limit |
 |---|---|
 | Parity of every changed group with the CPU adjoint | Relative error below 1e-9, elements changed above zero |
-| Time of any group that changes route | Not slower than before, within the run-to-run spread of the median of 20 runs |
+| Time of any group that changes route | Not slower than before, within the run-to-run spread of the median of 20 runs. The spread is measured in Phase 0 (about 5% is expected). A waiver for one kernel needs the explicit approval of the owner. It is recorded in `claude/manual-stade-dev.md`. |
 | mpnn_gather adjoint | Not slower than 1.5 ms (value before the change) |
 | Flow-matching adjoint at width 128, batch 65536 | At most 20 ms, down from 85.9 ms |
 | Kernels whose route does not change | Same generated text |
@@ -190,13 +199,19 @@ A change that has no reason is a defect.
 The 20 ms limit comes from the 13.5 ms of the test copy and gives room for the cuBLAS and seed kernel changes.
 If a limit fails, the change does not merge. The gate is not made weaker to pass the test (skill-stade-dev, discipline rule 6).
 
-## 7. Decisions for the owner
+## 7. Decisions of the owner
 
-1. **Measuring switch.** Phase 0 needs a switch in the source. The other option is a scratch copy of `STADE.jl` for each experiment. The recommendation is the switch, because the existing code uses switches of this kind and the default output stays the same.
-2. **One version or two.** The seed kernel (Phase 2) and the gate (Phase 3) can share one version or have one each. The recommendation is one each, because a failure then points to one change.
-3. **Time limit for a regression.** The proposal is zero regression within the spread of the measurement. The owner can allow a small loss on a kernel that gains a large factor elsewhere.
-4. **cuBLAS.** If Phase 1 shows an environment cause, the owner decides whether to change the cluster setup or to add a guard in STADE for safety.
-5. **Switch after Phase 3.** Keep `STADE_TILE_GATE` as a measuring switch, or remove it.
+The owner asked for the recommendations to be used. The choices below are adopted.
+
+| # | Decision | Choice | Reason |
+|---|---|---|---|
+| 1 | Measuring switch or scratch copy | Add the switch `STADE_TILE_GATE`. The default output stays byte-identical. | Experiments run through the normal cluster path and anyone can repeat them. STADE has switches of this kind already. A scratch copy cannot be repeated and can drift from the source. |
+| 2 | One version or two | Two versions: the seed kernel first, the gate second. The switch has its own earlier commit. | A failure then points to one change. The seed kernel fix has value without the gate. |
+| 3 | Regression limit | No regression beyond the measured noise. A waiver for one kernel needs the explicit approval of the owner and is recorded. | A blanket tolerance weakens the rule that a failing guard test means the gate is wrong. mpnn_gather stays at 1.5 ms or better. |
+| 4 | cuBLAS error | Run Phase 1 first. An environment cause is fixed in the cluster setup, with no guard in STADE. A shape cause gets a guard in the cuBLAS plan. | STADE cannot see the library path. A workaround in STADE would hide a defect of the environment. |
+| 5 | Switch after Phase 3 | Keep it, with the new rule as the default. The value `0` restores the old rule. | It gives a rollback and an A/B timing path, and the V100 values need a check on other GPU models. It costs one line. |
+
+Open point: the cause of the cuBLAS error is not known. Decision 4 depends on the result of Phase 1.
 
 ## 8. Risks
 
@@ -219,8 +234,8 @@ If a limit fails, the change does not merge. The gate is not made weaker to pass
 
 ## 10. Order of work
 
-1. Phase 0 (measure). Report the table.
-2. Phase 1 (cuBLAS). Report the cause.
+1. Phase 0 step 1 and 2: add the switch and check byte identity. Commit.
+2. Phase 0 steps 3 to 7 (measure) and Phase 1 (cuBLAS). The two phases can overlap. Report the table, the noise spread and the cuBLAS cause.
 3. Phase 2 (seed kernel). Commit when the tests pass.
 4. Phase 3 (gate). Commit when the tests and the limits pass.
 5. Phase 4 (documentation).
