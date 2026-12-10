@@ -135,7 +135,7 @@ Exit criteria:
 1. Add the rule and its evidence to `claude/manual-stade-dev.md`.
 2. Update `benchmarks/flow_matching/README.md` with the new adjoint time.
 3. Save the result files of every job in the repository.
-4. Commit each phase on its own. Use the next free version prefix at the time of the commit. With the last used prefix [v0.9.4], the expected order is: the switch of Phase 0 as [v0.9.5], the seed kernel of Phase 2 as [v0.9.6], and the gate of Phase 3 as [v0.9.7]. A guard from Phase 1, if needed, takes the next free number. (The recommendation in the chat named [v0.9.5] and [v0.9.6] for the seed kernel and the gate. The switch commit moves them by one.)
+4. Commit each phase on its own. Use the next free version prefix at the time of the commit. The expected order is: the switch of Phase 0, then the seed kernel of Phase 2, then the gate of Phase 3. A guard from Phase 1, if needed, takes the next free number. This plan does not fix the numbers, because other commits can use them first.
 
 ## 5. Tests
 
