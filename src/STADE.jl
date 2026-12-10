@@ -16016,6 +16016,8 @@ cgen_contr_tk() = (tk = parse(Int, get(ENV, "STADE_TILE_TK", "16")); tk in (8, 1
 # the load of a tile along the contiguous index of each operand, and a padded right tile (STADE_TILE_LAYOUT=0 restores the earlier text)
 cgen_contraction_layout() = get(ENV, "STADE_TILE_LAYOUT", "1") != "0"
 cgen_contraction_min() = 256
+# measuring switch of the route gate: STADE_TILE_GATE=1 counts the split blocks in the tile count of every adjoint contraction group (default 0: only a group with no residual atomic add counts them)
+cgen_tile_gate_all() = get(ENV, "STADE_TILE_GATE", "0") == "1"
 
 # The `X[i]` factors of a product `X[i] * Y[j]` of two plain array references, or nothing
 function cgen_contraction_factors(term)
@@ -17398,7 +17400,7 @@ function cgen_contraction_apply(host::Expr, kernels::Vector{Expr}, backend; cmin
         # the seed kernel keeps every atomic add that is not a twin statement (a bias gradient summed over all rows). The plain kernel takes the split-reduce form for those and the seed kernel
         # does not (mpnn_gather: 3.4 ms against 1.5 ms), so such a group keeps the gate that counts tiles; its twins still split once the group runs
         resid = Any[]; cgen_all_atomic_sites!(a.ka.args[2].args, resid)
-        adj[nm] = (a = a, ts = [cgen_contraction_emit(d2; cmin, sk = true, gate = isempty(resid) || a.conv) for d2 in a.descs], fs = a.fstage === nothing ? nothing : cgen_contraction_emit(a.fstage.desc; cmin))
+        adj[nm] = (a = a, ts = [cgen_contraction_emit(d2; cmin, sk = true, gate = cgen_tile_gate_all() || isempty(resid) || a.conv) for d2 in a.descs], fs = a.fstage === nothing ? nothing : cgen_contraction_emit(a.fstage.desc; cmin))
     end
     (isempty(fwd) && isempty(adj)) && return (host, kernels)
     # A forward product that an adjoint stage computes again (the same operands, the same gemm): the forward scratch array is kept in a variable of the host function and the adjoint stage
@@ -18405,7 +18407,7 @@ function jgen_contraction_apply(host::Expr, kernels::Vector{Expr}; cmin::Int = c
         a = cgen_adjoint_contraction(ps, backend; cmin)
         a === nothing && continue
         resid = Any[]; cgen_all_atomic_sites!(a.ka.args[2].args, resid)
-        ts = Any[cgen_contraction_emit(d2; cmin, sk = true, gate = isempty(resid) || a.conv) for d2 in a.descs]
+        ts = Any[cgen_contraction_emit(d2; cmin, sk = true, gate = cgen_tile_gate_all() || isempty(resid) || a.conv) for d2 in a.descs]
         fs = a.fstage === nothing ? nothing : cgen_contraction_emit(a.fstage.desc; cmin)
         all(t -> t.shmem <= jgen_contraction_max_shmem(), ts) && (fs === nothing || fs.shmem <= jgen_contraction_max_shmem()) || continue
         nl = length(p.call.args) - 1
