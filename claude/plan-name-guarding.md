@@ -1,6 +1,13 @@
 # Plan: name guarding in STADE
 
-Date: 2026-12-10. Status: plan only. No code is written.
+Date: 2026-12-10. Status: implemented in v0.9.0 (Phases 0 to 5, options A and B).
+
+Differences between this plan and the implementation:
+
+1. The reserved-name guard is not inside `parse_kernel`. The GPU stages and the validators read STADE output through `parse_kernel`, and that output holds `__` names by construction. The guard runs at the entry of `stade_tangent`, `stade_adjoint`, `stade_hvp`, at `agen_adjoint_unrolled`, `agen_hvp_unrolled` and `val_generate_baseline`. The exact form `__inl_<callee>_<site>_<i>` is allowed, because the file functions inline first.
+2. Phase 0 found one more defect (kernel K6). A caller variable named like the inliner's rename of a callee local was overwritten, and the inlined kernel computed another result. No oracle saw it, because every oracle checks the inlined kernel. `inl_rename_map` now takes a `taken` set. Kernels without a clash are inlined as before.
+3. Phase 0 results: user variables named `__cse_0`, `__cse_1` and `__oldb_0` gave a wrong derivative with no message. `__icse_0`, `__hcse_0` and `__ihcse_0` gave an undefined-variable error at run time. `__bnd_1` was accepted and correct. K5 (a callee named `<entry>_b`) was correct.
+4. The tests are `test/validate_reserved_names.jl`, `test/validate_freeze_names.jl` and `test/validate_nested_names.jl`. The Burgers-size case is `benchmarks/pinn_burgers/nest_helper.jl`.
 
 ## 1. Purpose
 

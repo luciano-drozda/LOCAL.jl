@@ -288,6 +288,12 @@ third without a strong argument. Both flags are explained in Part IV.
 deliberate exception: it changes which outputs the adjoint produces, not how
 it differentiates.
 
+Two further public functions are not differentiation entry points and take
+no flag: `stade_freeze_names(expr, tag)` and
+`stade_freeze_names_file(in_path, out_path, tag)`. They rename the names of
+STADE output so that the output can go back into STADE (see "Name guards"
+in IV.3).
+
 ## II.4 The pipeline
 
 Data flows through eighteen stages. Each stage has a name prefix. The
@@ -793,7 +799,15 @@ The **root kernel** is the one no other kernel calls. That is the kernel
 the public API differentiates.
 
 Local variables of a callee are renamed per call site by
-`inl_rename_map`, so two call sites cannot collide. After this stage, a
+`inl_rename_map`, so two call sites cannot collide. The new name is the old
+name, `_`, the callee name, `_c` and the call-site number. `inl_inline_body`
+carries a `taken` set: every name of the caller and every name an earlier
+call site produced. A new name that is taken gets one more `_`. Before v0.9.0
+there was no such set: a caller variable named like a renamed local was
+overwritten by the callee, the inlined kernel computed something else than the
+source, and no oracle noticed, because every oracle checks the inlined kernel.
+A name that is not taken is not changed, so the output of every kernel
+without a clash is the same as before. After this stage, a
 multi-kernel corpus looks exactly like a single flat kernel, and no later
 stage needs to know that calls ever existed.
 
@@ -817,6 +831,62 @@ whether to look for it.
 `parse_infer_indep_dep` derives independents and dependents. They are
 every float-kinded argument, and nothing else. Never add a public flag
 that asks a caller for them.
+
+### Name guards (v0.9.0)
+
+STADE builds names, and a name that the user wrote can be equal to one of
+them. Three mechanisms cover this.
+
+**Shadow names.** The shadow of a float variable `v` is `v` plus `b`, `d`
+or `bd`. `parse_check_shadow_names` runs inside `parse_kernel`. It refuses a
+float variable whose name is the shadow of another float variable. The
+message names both variables. The shadow suffix rule is a frozen data shape:
+the guard refuses the clash and never renames.
+
+**Reserved names.** STADE builds names that start with `__`: `__cse_N`,
+`__icse_N`, `__hcse_N`, `__ihcse_N`, `__oldb_N`, `__bnd_N`, `__inl_...`, and
+the GPU names (`__tid`, `__jacc_i`, `__ct_*` and others). Each generator
+numbers its names from 0, and the common-subexpression pass finds its
+own temporaries by prefix (`emit_cse_is_temp`, `emit_cse_prune`,
+`emit_cse_renumber`, `hvp_register_temp_shadows!`). A source variable with
+such a name is taken for a temporary. Measured before the guard: `__cse_0`
+and `__oldb_0` gave a wrong derivative with no message, and `__icse_0`,
+`__hcse_0` and `__ihcse_0` gave an undefined-variable error at run time.
+`parse_check_reserved_names(expr)` refuses every name that starts with `__`.
+The one exception is the exact form `__inl_<callee>_<site>_<i>` that the
+inliner builds, because the `_file` functions inline first and pass the
+inlined kernel on. The rule is one prefix, not a list, so a new family needs
+no change.
+
+The check is **not** in `parse_kernel`. The GPU stages and the validators read
+STADE's own output through `parse_kernel`, and that output holds these names
+by construction. The check runs on the kernel as the caller wrote it, at the
+entry of `stade_tangent`, `stade_adjoint`, `stade_hvp`, and at the two
+internal sinks that the validators use (`agen_adjoint_unrolled`,
+`agen_hvp_unrolled`) and in `val_generate_baseline`. A new generator entry
+that takes a source kernel must call it.
+
+**Feeding STADE output back in.** The output of one pass holds both kinds of
+clash: temporaries from the first pass, and shadow names (`b1` and `b1d`).
+`stade_freeze_names(expr, tag)` renames exactly those names. A renamed name is
+the old name without its leading `_`, then `_` and the tag: `__cse_0` becomes
+`cse_0_p1` and `b1d` becomes `b1d_p1` for the tag `p1`. The tag must end in a
+digit, so that no new name can be the shadow of another. Arguments are
+renamed and keep their position. The function name is not renamed. A kernel
+without a clash comes back unchanged. The function returns the new function
+and the map from old names to new names. Use a new tag for each pass.
+
+```julia
+t1  = stade_tangent(primal)
+fr  = stade_freeze_names(t1, "p1")      # fr.expr, fr.renames
+t2  = stade_tangent(fr.expr)            # u_xx from u_x
+```
+
+Tests: `test/validate_reserved_names.jl` (the guard and the inliner),
+`test/validate_freeze_names.jl` (the helper), `test/validate_nested_names.jl`
+(a tangent of a tangent against finite differences, and the four oracles on
+both frozen kernels). Each has sabotage cases. The nested test reproduces the
+old failure when the freeze is sabotaged: u_xx is wrong by a factor of one.
 
 ## IV.4 `shape_*` — kind inference
 

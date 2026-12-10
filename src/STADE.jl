@@ -142,7 +142,8 @@ function inl_inline_calls(kernels::Dict{Symbol,Expr})
     for name in order
         args, body_block = parsed[name]
         confirmed = inl_confirmed_kinds(name, args, body_block)
-        final_stmts = inl_inline_body(name, args, confirmed, body_block.args, finalized, Ref(0))
+        taken = inl_symbols!(Set{Symbol}(args), body_block)
+        final_stmts = inl_inline_body(name, args, confirmed, body_block.args, finalized, Ref(0), taken)
         final_body = Expr(:block, final_stmts...)
         final_expr = Expr(:function, Expr(:call, name, args...), final_body)
         final_kernel = parse_kernel(final_expr)
@@ -323,7 +324,7 @@ end
 # inl_confirmed_kinds), static for the whole caller. `counter` is the per-
 # caller call-site counter, shared recursively.
 function inl_inline_body(caller_name::Symbol, caller_args::Vector{Symbol}, confirmed::Dict{Symbol,Symbol},
-                          stmts::Vector{Any}, finalized::Dict{Symbol,Any}, counter::Ref{Int})
+                          stmts::Vector{Any}, finalized::Dict{Symbol,Any}, counter::Ref{Int}, taken::Set{Symbol})
     result = Any[]
     for stmt in stmts
         if stmt isa Expr && stmt.head == :call
@@ -343,18 +344,18 @@ function inl_inline_body(caller_name::Symbol, caller_args::Vector{Symbol}, confi
             # loop, exactly as a real call would.
             (call_args, prelude) = inl_bind_arg_exprs(callee_name, callee_kernel, call_args, counter[])
             append!(result, prelude)
-            rename_subst = inl_rename_map(callee_kernel, callee_body, counter[])
+            rename_subst = inl_rename_map(callee_kernel, callee_body, counter[], taken)
             renamed_body = inl_substitute_expr(callee_body, rename_subst)
             params_subst = Dict{Symbol,Symbol}(zip(callee_kernel.sig.args, call_args))
             substituted_body = inl_substitute_expr(renamed_body, params_subst)
             append!(result, substituted_body.args)
         elseif stmt isa Expr && stmt.head == :for
-            inner = inl_inline_body(caller_name, caller_args, confirmed, stmt.args[2].args, finalized, counter)
+            inner = inl_inline_body(caller_name, caller_args, confirmed, stmt.args[2].args, finalized, counter, taken)
             push!(result, Expr(:for, stmt.args[1], Expr(:block, inner...)))
         elseif stmt isa Expr && stmt.head == :if
-            then_inner = inl_inline_body(caller_name, caller_args, confirmed, stmt.args[2].args, finalized, counter)
+            then_inner = inl_inline_body(caller_name, caller_args, confirmed, stmt.args[2].args, finalized, counter, taken)
             if length(stmt.args) == 3
-                els_inner = inl_inline_body(caller_name, caller_args, confirmed, stmt.args[3].args, finalized, counter)
+                els_inner = inl_inline_body(caller_name, caller_args, confirmed, stmt.args[3].args, finalized, counter, taken)
                 push!(result, Expr(:if, stmt.args[1], Expr(:block, then_inner...), Expr(:block, els_inner...)))
             else
                 push!(result, Expr(:if, stmt.args[1], Expr(:block, then_inner...)))
@@ -436,17 +437,36 @@ end
 # every genuine local of the callee -- assigned-to scalars and
 # for-loop variables that aren't one of the callee's own params --
 # gets a deterministic `_<callee_name>_c<call_site_id>` suffix so
-# repeated inlining of the same callee can never collide.
-function inl_rename_map(callee_kernel, callee_body::Expr, call_site_id::Int)
+# repeated inlining of the same callee can never collide with itself.
+# `taken` holds every name the caller already uses, plus every name an earlier call site produced. A new name that is
+# taken gets one more `_` until it is free: without this a caller variable named like a renamed local is silently
+# overwritten, and the inlined kernel computes something else than the source. A name that is not taken is unchanged.
+function inl_rename_map(callee_kernel, callee_body::Expr, call_site_id::Int, taken::Set{Symbol} = Set{Symbol}())
     params = Set(callee_kernel.sig.args)
     locals = Set{Symbol}()
     inl_collect_locals!(callee_body, params, locals)
     subst = Dict{Symbol,Symbol}()
-    for v in locals
+    for v in sort!(collect(locals); by = string)
         new_name = Symbol(String(v) * "_" * String(callee_kernel.sig.name) * "_c" * string(call_site_id))
+        while new_name in taken
+            new_name = Symbol(String(new_name) * "_")
+        end
+        push!(taken, new_name)
         subst[v] = new_name
     end
     return subst
+end
+
+# every symbol an expression holds
+function inl_symbols!(acc::Set{Symbol}, e)
+    if e isa Symbol
+        push!(acc, e)
+    elseif e isa Expr
+        for a in e.args
+            inl_symbols!(acc, a)
+        end
+    end
+    return acc
 end
 
 function inl_collect_locals!(body_block::Expr, params::Set{Symbol}, locals::Set{Symbol})
@@ -517,6 +537,33 @@ function parse_check_shadow_names(name::Symbol, kinds::Dict{Symbol,Symbol})
         w in floats && error("parse_kernel: `$(w)` in `$(name)` has the name of the shadow of `$(v)` (`$(v)` plus `$(suffix)`); rename one of the two variables")
     end
     return nothing
+end
+
+# STADE builds names that start with `__`: `__cse_N`, `__icse_N`, `__hcse_N`, `__ihcse_N`, `__oldb_N`, `__bnd_N` and more. Each generator numbers its own
+# from 0, and the common-subexpression pass finds its own temporaries by prefix. A source variable with such a name is taken for a temporary, and the
+# derivative comes out wrong or names an undefined variable, with no message about the name. The one family that exists before the generators run is the
+# inliner's `__inl_<callee>_<site>_<i>`: the file functions inline first and pass the inlined kernel on, so that exact form is allowed.
+parse_is_reserved_name(s) = s isa Symbol && startswith(string(s), "__") && !occursin(r"^__inl_.+_[0-9]+_[0-9]+$", string(s))
+
+function parse_reserved_names!(acc::Set{Symbol}, e)
+    if e isa Symbol
+        parse_is_reserved_name(e) && push!(acc, e)
+    elseif e isa Expr
+        for a in e.args
+            parse_reserved_names!(acc, a)
+        end
+    end
+    return acc
+end
+
+# Run on the kernel as the caller wrote it, before any generator. `parse_kernel` itself does not call it, because the GPU stages and the validators read
+# STADE's own output through it, and that output holds these names by construction.
+function parse_check_reserved_names(expr::Expr)
+    bad = sort!(collect(parse_reserved_names!(Set{Symbol}(), expr)); by = string)
+    isempty(bad) && return nothing
+    name = expr.head == :function && expr.args[1] isa Expr && expr.args[1].head == :call ? expr.args[1].args[1] : :unknown
+    error("parse_kernel: `$(join(bad, "`, `"))` in `$(name)` start" * (length(bad) == 1 ? "s" : "") * " with `__`, which STADE reserves for the names it builds; rename " *
+          (length(bad) == 1 ? "it" : "them") * ". If the source is STADE output, run `stade_freeze_names` on it first")
 end
 
 function parse_infer_indep_dep(args::Vector{Symbol}, kinds::Dict{Symbol,Symbol})
@@ -18943,6 +18990,7 @@ function val_generate_baseline(kernel, primal_expr::Expr;
                                 divisible_by::Union{Dict{Symbol,Int},Nothing} = nothing,
                                 int_pin::Union{Dict{Symbol,Int},Nothing} = nothing,
                                 float_range::Union{Dict{Symbol,Tuple{Float64,Float64}},Nothing} = nothing)
+    parse_check_reserved_names(primal_expr)
     divisible_by = divisible_by === nothing ? val_corpus_int_constraints(kernel.sig.name) : divisible_by
 # int_pin fixes the named integer arguments in every draw. int_lo and int_hi only bound a draw: the upper end is halved after each divergent
 # candidate, so a range that a kernel diverges on collapses to 1 (br_cg1d2 with 100 to 200 gave n = 1). A pinned argument is never narrowed.
@@ -20062,6 +20110,21 @@ function io_write_kernel_corpus_file(path::String, primal_exprs::Dict{Symbol,Exp
     return nothing
 end
 
+# The function definitions of a file, in file order (io_read_kernel_corpus returns a Dict, which keeps no order).
+function io_read_function_exprs(path::String)
+    parsed = Meta.parseall(read(path, String))
+    defs = Expr[e for e in parsed.args if e isa Expr && e.head == :function]
+    isempty(defs) && error("expected at least one function definition in $path, found 0")
+    return defs
+end
+
+function io_write_function_exprs(path::String, exprs::Vector{Expr})
+    open(path, "w") do f
+        write(f, join([io_expr_to_source(e) for e in exprs], "\n"))
+    end
+    return nothing
+end
+
 io_path_exists(path::String) = isfile(path)
 
 # flat writer for the cgen_/jgen_ GPU-porting entry points (stade_gpu_file
@@ -20204,6 +20267,7 @@ end
 function stade_tangent(expr::Expr; independents::Union{Vector{Symbol},Nothing}=nothing,
                         dependents::Union{Vector{Symbol},Nothing}=nothing,
                         keep_push_pop::Bool=true, fuse_ii_loops::Bool=false)
+    parse_check_reserved_names(expr)
     # Both kwargs accepted, documented, and otherwise ignored -- tgen_* never emits push!/pop!
     # at all (every active statement gets a shadow line directly, no stacks), so there's nothing
     # for either keep_push_pop's storage strategy or fuse_ii_loops' fusion to apply to. Pure
@@ -21117,6 +21181,7 @@ end
 function stade_adjoint(expr::Expr; independents::Union{Vector{Symbol},Nothing}=nothing,
                         dependents::Union{Vector{Symbol},Nothing}=nothing,
                         keep_push_pop::Bool=true, fuse_ii_loops::Bool=false, primal_outputs::Bool=true, checkpoint::Bool=false)
+    parse_check_reserved_names(expr)
     if checkpoint
         ck = agen_ckpt_adjoint_or_nothing(expr, keep_push_pop, fuse_ii_loops, primal_outputs, independents, dependents)
         ck === nothing || return ck
@@ -21130,6 +21195,7 @@ end
 # the generated code with the loop as executed, or that needs the exact dot-product identity with the tangent, asks for this one.
 function agen_adjoint_unrolled(expr::Expr; independents::Union{Vector{Symbol},Nothing}=nothing, dependents::Union{Vector{Symbol},Nothing}=nothing,
                                keep_push_pop::Bool=true, fuse_ii_loops::Bool=false, primal_outputs::Bool=true)
+    parse_check_reserved_names(expr)
     return stade_adjoint_(expr, independents, dependents, keep_push_pop, fuse_ii_loops, primal_outputs, false)
 end
 
@@ -21409,6 +21475,7 @@ end
 function stade_hvp(expr::Expr; independents::Union{Vector{Symbol},Nothing}=nothing,
                     dependents::Union{Vector{Symbol},Nothing}=nothing,
                     keep_push_pop::Bool=true, fuse_ii_loops::Bool=false, checkpoint::Bool=false)
+    parse_check_reserved_names(expr)
     if checkpoint
         ck = agen_ckpt_adjoint_or_nothing(expr, keep_push_pop, fuse_ii_loops, true, independents, dependents; hvp = true)
         if ck !== nothing
@@ -21423,6 +21490,7 @@ end
 # The HVP that differentiates every forward iteration, whatever the loops of the kernel: stade_hvp without the choice of the fixed-point reverse.
 function agen_hvp_unrolled(expr::Expr; independents::Union{Vector{Symbol},Nothing}=nothing, dependents::Union{Vector{Symbol},Nothing}=nothing,
                            keep_push_pop::Bool=true, fuse_ii_loops::Bool=false)
+    parse_check_reserved_names(expr)
     return stade_hvp_(expr, independents, dependents, keep_push_pop, fuse_ii_loops)
 end
 
@@ -21466,6 +21534,51 @@ function stade_hvp_(expr::Expr, independents, dependents, keep_push_pop::Bool, f
     (hvp_expr, initstacks_expr) = agen_finalize_stacks(hvp_expr, initstacks_expr, snapshot_plan, ii_plan; is_hvp = true,
                                                          force = !keep_push_pop)
     return (hvp = hvp_expr, initstacks = initstacks_expr)
+end
+
+# Renames the names of a kernel that a second pass of STADE would take for its own: every name that starts with `__` (the temporaries STADE builds) and every
+# float variable that is the shadow of another one (its primal name plus b, d or bd). Use it on STADE output before that output goes back into stade_tangent,
+# stade_adjoint or stade_hvp, for example to differentiate a tangent kernel again. A renamed name is the old name without its leading `_`, then `_` and the
+# tag (`__cse_0` becomes `cse_0_p1` for the tag `p1`, `b1d` becomes `b1d_p1`), so no renamed name is the shadow of another. Names that do not clash are not
+# touched, and a kernel without a clash comes back unchanged. The tag takes letters and digits, starts with a letter and ends with a digit: a tag that ended in
+# b or d could make a new name the shadow of another. Arguments are renamed too and keep their position, so a caller that passes the arguments by position is not
+# affected. The function name is not renamed. Returns the new function and the map from old names to new names.
+function stade_freeze_names(expr::Expr, tag::AbstractString)
+    occursin(r"^[A-Za-z][A-Za-z0-9]*[0-9]$", tag) ||
+        error("stade_freeze_names: the tag `$(tag)` must hold letters and digits only, start with a letter and end with a digit")
+    expr.head == :function || error("stade_freeze_names: expected a `function ... end` definition, got Expr(:$(expr.head), ...)")
+    name, args = parse_signature(expr.args[1])
+    kinds = shape_infer((name = name, args = args), parse_statements(parse_strip_lines(expr.args[2])))
+    floats = Set(v for (v, k) in kinds if k in (:scalar_float, :array_float))
+    used = inl_symbols!(Set{Symbol}(), expr)
+    clash = Set{Symbol}(v for v in used if startswith(string(v), "__"))
+    for v in floats, suffix in ("b", "d", "bd")
+        w = Symbol(string(v), suffix)
+        w in floats && push!(clash, w)
+    end
+    renames = Dict{Symbol,Symbol}()
+    for v in sort!(collect(clash); by = string)
+        new_name = Symbol(lstrip(string(v), '_') * "_" * tag)
+        while new_name in used
+            new_name = Symbol(string(new_name) * "_")
+        end
+        push!(used, new_name)
+        renames[v] = new_name
+    end
+    isempty(renames) && return (expr = expr, renames = renames)
+    frozen = inl_substitute_expr(expr, renames)
+    parse_check_reserved_names(frozen)
+    kinds2 = shape_infer((name = name, args = Symbol[get(renames, a, a) for a in args]), parse_statements(parse_strip_lines(frozen.args[2])))
+    parse_check_shadow_names(name, kinds2)
+    return (expr = frozen, renames = renames)
+end
+
+# File form: every function of the file is frozen on its own with the same tag, in file order. The file keeps the function names.
+function stade_freeze_names_file(in_path::String, out_path::String, tag::AbstractString)
+    exprs = io_read_function_exprs(in_path)
+    frozen = Expr[stade_freeze_names(e, tag).expr for e in exprs]
+    io_write_function_exprs(out_path, frozen)
+    return out_path
 end
 
 # Reads any number of kernels from one file (a lone kernel, or a corpus that call each other),
