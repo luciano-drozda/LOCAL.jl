@@ -10,7 +10,7 @@ Can STADE differentiate a small flow-matching model and port it to the GPU?
 
 Yes. The gradient is correct on the CPU and on the V100.
 The GPU adjoint is correct at a large size too.
-The GPU adjoint is slow, compared with the GPU loss (see "Timing").
+The GPU adjoint was slow, compared with the GPU loss (see "Timing" and "Profile"). STADE v0.10.0 fixes the cause. The adjoint now takes 12.9 ms, about 6.6 times the loss (see "Fix in v0.10.0").
 
 ## What the model does
 
@@ -35,6 +35,7 @@ The GPU adjoint is slow, compared with the GPU loss (see "Timing").
 | `gen_gpu_parity.jl`, `make_jobs.jl` | Build the V100 parity and timing jobs. |
 | `make_profile_job.jl` | Builds the V100 profile job (per-kernel device time). Job names that start with PROF are ignored by the login-node poller: use another name, for example PF9. |
 | `results/PF*.json` | V100 results (one JSON line per job). |
+| `../contraction_gate/` | Scripts and results of the route-gate fix (PF20 to PF26). |
 
 ## Checks and results
 
@@ -80,7 +81,7 @@ All oracles pass. The GPU adjoint has no stacks.
 
 The small sizes do not reach the cuBLAS and tile code paths that STADE picks for large sizes. PF5 and PF6 reach them.
 
-## Timing (PF6, nb=65536, n_h=128, n_f=8, Float64, median of 20 runs)
+## Timing before v0.10.0 (PF6, nb=65536, n_h=128, n_f=8, Float64, median of 20 runs)
 
 | Quantity | Value |
 |---|---|
@@ -126,7 +127,37 @@ In PF14 the adjoint spends 5.4 ms in the three bias-gradient seed kernels (`_7_a
 
 A first try with `gate = true` and cuBLAS on failed. The first-layer gemm (18 rows, 65536-long sum) returned `CUBLAS_STATUS_NOT_INITIALIZED` (PF11, PF12). The job logs warn that `libcublasLt` and `libcusparse` load from a system path (`/softs/nvidia/hpc_sdk/...`). I did not investigate this. The PF14 test therefore changes two things at once: the gate and the cuBLAS route.
 
-The repository `src/STADE.jl` is not changed. The gate change needs a run of the corpus and of mpnn_gather, because of the measurement in the comment.
+## Fix in v0.10.0 (PF22 to PF26)
+
+Two changes in `src/STADE.jl`. Details are in `claude/plan-contraction-gate.md` and in the manual (IV.15).
+
+1. The gate counts the split of the sum for every adjoint contraction group. Before, a group with a bias-gradient atomic add did not count it. The switch `STADE_TILE_GATE=0` restores the old rule.
+2. The seed kernel of a group has a block-private variant (shared memory) when its bias arrays are small. This keeps mpnn_gather as fast as before.
+
+The cuBLAS error (PF21) comes from the cluster environment and not from STADE. The job library path has `libcublasLt.so.12` from `/softs/nvidia/hpc_sdk/Linux_x86_64/24.1/math_libs/lib64`. With these entries removed from `LD_LIBRARY_PATH`, all 19 tested shapes pass (the shapes of 17 and 18 rows with a 65536-long sum fail with the system path). The jobs below ran with the cleaned path. The fix for other jobs is in `cluster_env.sh` of the login node.
+
+| Job | Size | Rule | Adjoint | Loss | Largest relative error |
+|---|---|---|---|---|---|
+| PF24 | nb=65536, n_h=128 | `STADE_TILE_GATE=0` (old) | 85.93 ms | 1.96 ms | 1.8e-14 |
+| PF23 | nb=65536, n_h=128 | new (default) | 12.94 ms | 1.96 ms | 2.0e-14 |
+| PF26 | nb=32768, n_h=256 | old | 14.70 ms | 2.47 ms | 9.2e-15 |
+| PF25 | nb=32768, n_h=256 | new | 12.30 ms | 2.48 ms | 9.0e-15 |
+
+The old rule gives the time of PF6 again (85.93 ms against 85.94 ms), so the switch restores the old code. All runs changed 363402 (n_h=128) or 300810 (n_h=256) elements.
+
+Kernels of the kit with a changed route (PF20 before the seed kernel, PF22 after it, config C is the old rule and config O is the new rule, V100, median):
+
+| Kernel and size | Old rule | New rule |
+|---|---|---|
+| mpnn_gather 1e5 | 2.73 ms | 2.79 ms |
+| mpnn_gather 1e6 | 26.97 ms | 25.53 ms |
+| transformer_block d512 T512 | 3.66 ms | 3.67 ms |
+| transformer_block d1024 T1024 | 22.14 ms | 22.13 ms |
+| transformer_block d2048 T1024 | 66.73 ms | 66.73 ms |
+
+With the new rule alone (PF20, before the private seed kernel) mpnn_gather at 1e5 took 4.94 ms (1.8 times slower), and at 1e6 the cuBLAS error stopped the run. The private seed kernel and the cleaned library path removed both.
+
+The files are in `benchmarks/contraction_gate/results/`. `make_fm_job.jl` and `wrap_clean_ld.py` in `benchmarks/contraction_gate/` build the jobs PF23 to PF26.
 
 ## Limits
 
@@ -134,15 +165,14 @@ The repository `src/STADE.jl` is not changed. The gate change needs a run of the
 - No comparison with JAX was made. The timing above has no reference.
 - The network is a small 2D toy MLP.
 - Only first derivatives were tested. Likelihood by an ODE adjoint is not tested.
-- The profile test of the fix used a temporary copy of STADE. The fix is not in the repository.
+- The fix is measured on the V100 only. The tile counts and the 240-block target are V100 values.
 - Float32 code was generated (`precision=Float32`) but not run on the V100.
 - The integer ranges for the parity jobs stop at 8:12. The baseline generator gives every array the same length (at most 512), and array lengths here are products of integers.
 - The V100 timing is one run on one device.
 
 ## Next steps (open)
 
-1. Decide on the gate change in `src/STADE.jl` (count the split of the sum for a group with a bias-gradient atomic). Run the corpus, the zero-trip suite and mpnn_gather before and after.
-2. Find the cause of the cuBLAS `NOT_INITIALIZED` error on the first layer, or keep the tile route for narrow products.
-3. Speed up the bias-gradient seed kernels (1.8 ms each) and the output layer (2.2 ms).
-4. Write the same loss in JAX and compare the time of the gradient.
-5. Train the model on a toy data set.
+1. Remove the system cuBLAS path from `cluster_env.sh` on the login node (see PF21).
+2. Speed up the bias-gradient seed kernels (1.8 ms each at n_h=128) and the output layer (2.2 ms).
+3. Write the same loss in JAX and compare the time of the gradient.
+4. Train the model on a toy data set.

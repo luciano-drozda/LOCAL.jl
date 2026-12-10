@@ -30,6 +30,8 @@ function main()
     run(`tar xf $(joinpath(dir, "b.tgz")) -C $dir`)
     env = Dict("BUNDLE" => dir, "JULIA_BIN" => Base.julia_cmd().exec[1], "JPROJ" => Base.active_project(),
                "JOB_BUDGET_S" => string(BUDGET_S), "STADE_RUN_TMO" => string(STADE_TMO), "JAX_RUN_TMO" => string(JAX_TMO))
+    # --clean-ld: the system cuBLAS of the hpc_sdk path breaks some shapes (benchmarks/contraction_gate/results/PF21.json), so the runs get a library path without it
+    isfile(joinpath(dir, "clean_ld")) && (env["LD_LIBRARY_PATH"] = join(filter(p -> !occursin(r"hpc_sdk|nvidia|cuda", p), split(get(ENV, "LD_LIBRARY_PATH", ""), ':')), ':'))
     vj = joinpath(dir, "versions.json")
     for (k, v) in (("STADE_COMMIT", "stade_commit"), ("KIT_HASH", "kit_hash"))
         m = match(Regex("\"$v\":\"([^\"]*)\""), read(vj, String)); m === nothing || (env[k] = m.captures[1])

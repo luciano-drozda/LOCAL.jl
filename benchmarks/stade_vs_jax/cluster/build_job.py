@@ -24,7 +24,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("out"); ap.add_argument("--stade-dir"); ap.add_argument("--roles", required=True)
 ap.add_argument("--phases", default="time,mem_primal,mem_adjoint"); ap.add_argument("--kernels", nargs="*")
 ap.add_argument("--max-sizes", type=int, default=0); ap.add_argument("--no-stade", action="store_true"); ap.add_argument("--no-jax", action="store_true")
-ap.add_argument("--configs", default="C,A"); ap.add_argument("--jax-configs", default="J"); ap.add_argument("--plan-file"); ap.add_argument("--limit-min", type=int, default=120); ap.add_argument("--stade-tmo", type=int, default=1800); ap.add_argument("--jax-tmo", type=int, default=500)
+ap.add_argument("--configs", default="C,A"); ap.add_argument("--jax-configs", default="J"); ap.add_argument("--plan-file"); ap.add_argument("--limit-min", type=int, default=120); ap.add_argument("--clean-ld", action="store_true"); ap.add_argument("--stade-tmo", type=int, default=1800); ap.add_argument("--jax-tmo", type=int, default=500)
 o = ap.parse_args()
 phases = o.phases.split(",")
 bad = [p for p in phases if p not in ("time", "mem_primal", "mem_adjoint", "prof_primal", "prof_adjoint", "prof_primal_nr", "prof_adjoint_nr", "thr_primal", "thr_adjoint", "ncu_adjoint", "diag_primal", "diag_adjoint")]
@@ -99,7 +99,7 @@ for root, ds, fs in os.walk(PKG):
 if src and os.path.isfile(src): h.update(open(src, "rb").read())
 ver = {"stade_commit": commit, "stade_dirty": dirty, "kit_hash": h.hexdigest()[:16], "built_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
        "phases": phases, "kernels": kernels, "limit_min": o.limit_min}
-json.dump(ver, open(f"{B}/versions.json", "w")); json.dump(ver, open(f"{out}/versions.json", "w"), indent=1)
+o.clean_ld and open(f"{B}/clean_ld", "w").write("1\n"); ver["clean_ld"] = bool(o.clean_ld); json.dump(ver, open(f"{B}/versions.json", "w")); json.dump(ver, open(f"{out}/versions.json", "w"), indent=1)
 if dirty: print("WARNING: the STADE tree or the kit has uncommitted changes (recorded as stade_dirty = true)", file=sys.stderr)
 
 # xz: the scripts of the configs are near copies of each other, and the relay cannot read a job file of 1 MB or more (the GitHub contents API)
