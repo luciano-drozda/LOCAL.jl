@@ -33,6 +33,7 @@ The GPU adjoint is slow, compared with the GPU loss (see "Timing").
 | `validate_stade.jl` | STADE oracles (tangent, adjoint, HVP, dot-product identity) on `fm_loss`. |
 | `gpu_report.jl` | Offload decisions for the generated GPU code. |
 | `gen_gpu_parity.jl`, `make_jobs.jl` | Build the V100 parity and timing jobs. |
+| `make_profile_job.jl` | Builds the V100 profile job (per-kernel device time). Job names that start with PROF are ignored by the login-node poller: use another name, for example PF9. |
 | `results/PF*.json` | V100 results (one JSON line per job). |
 
 ## Checks and results
@@ -90,8 +91,42 @@ The small sizes do not reach the cuBLAS and tile code paths that STADE picks for
 | Adjoint time divided by loss time | about 44 |
 | Adjoint rate, if the adjoint costs 3 times the forward work | about 0.16 TFLOP/s |
 
-An adjoint usually costs a small multiple of the forward pass. A factor of 44 is large.
-I did not profile the adjoint, so I do not know the cause. The weight gradients use atomic additions in the generated code. This may be the cause, but I have not tested it.
+An adjoint usually costs a small multiple of the forward pass. A factor of 44 is large. The profile below gives the cause.
+
+## Profile of the 44x gap (PF9, PF10, PF13, PF14)
+
+PF9 records the device time of each kernel at the PF6 size. The times are per call, summed from the CUDA.jl profiler records.
+
+| Kernel of the adjoint (PF9) | Time |
+|---|---|
+| `fm_loss_b_8` (backward of hidden layer 2), plain kernel | 39.1 ms |
+| `fm_loss_b_7` (backward of hidden layer 3), plain kernel | 39.0 ms |
+| `fm_loss_b_9` (backward of layer 1), plain kernel | 4.1 ms |
+| `fm_loss_b_6_p` (output layer, privatized atomics) | 2.1 ms |
+| 3 cuBLAS gemm calls (forward values) | 1.0 ms |
+| All other kernels (5 small ones and the forward kernels) | 0.7 ms |
+| Total | 85.9 ms |
+
+The two hidden-layer kernels take 78 of the 86 ms. Each one has 8.4 million threads. Each thread does 128 atomic additions into the 16384 weight-gradient slots. That is about 1.1 billion atomic additions per kernel.
+The output layer, my first guess, takes only 2.1 ms.
+
+### Cause
+
+STADE has a faster route for these loops: cuBLAS or a tiled kernel for each weight gradient and each backward product. It did not choose this route.
+The gate counts the 64 x 64 output tiles of the weight gradient. A 128 x 128 weight matrix has 4 tiles. The gate needs 16. The gate does not count the split of the long sum (65536 rows) into 60 blocks, because the loop has an atomic bias-gradient statement. The comment in `cgen_contraction_emit` callers (`gate = isempty(resid) || a.conv`, two places in `src/STADE.jl`) says a graph kernel (mpnn_gather) was faster with this rule (3.4 ms against 1.5 ms).
+
+### Checks of the cause
+
+| Test | Result |
+|---|---|
+| Prediction: with n_h=256 (nb=32768) the gate has 16 tiles and the fast route must run (PF10) | Confirmed. The adjoint takes 15.6 ms, the loss 2.4 ms (6.4 times). The hidden layers use gemm calls and no plain kernel. |
+| Temporary copy of STADE with `gate = true` and the cuBLAS route off, at the PF6 size (PF13, PF14) | Adjoint 13.5 ms (PF6: 85.9 ms), loss 2.0 ms (6.7 times). Parity with the CPU: largest relative error 2.0e-14, 363402 elements changed. |
+
+In PF14 the adjoint spends 5.4 ms in the three bias-gradient seed kernels (`_7_a`, `_8_a`, `_9_a`, 1.8 ms each) and 2.2 ms in the output layer kernel. These are the next targets.
+
+A first try with `gate = true` and cuBLAS on failed. The first-layer gemm (18 rows, 65536-long sum) returned `CUBLAS_STATUS_NOT_INITIALIZED` (PF11, PF12). The job logs warn that `libcublasLt` and `libcusparse` load from a system path (`/softs/nvidia/hpc_sdk/...`). I did not investigate this. The PF14 test therefore changes two things at once: the gate and the cuBLAS route.
+
+The repository `src/STADE.jl` is not changed. The gate change needs a run of the corpus and of mpnn_gather, because of the measurement in the comment.
 
 ## Limits
 
@@ -99,12 +134,15 @@ I did not profile the adjoint, so I do not know the cause. The weight gradients 
 - No comparison with JAX was made. The timing above has no reference.
 - The network is a small 2D toy MLP.
 - Only first derivatives were tested. Likelihood by an ODE adjoint is not tested.
+- The profile test of the fix used a temporary copy of STADE. The fix is not in the repository.
 - Float32 code was generated (`precision=Float32`) but not run on the V100.
 - The integer ranges for the parity jobs stop at 8:12. The baseline generator gives every array the same length (at most 512), and array lengths here are products of integers.
 - The V100 timing is one run on one device.
 
 ## Next steps (open)
 
-1. Profile the adjoint and find why it is 44 times slower than the loss.
-2. Write the same loss in JAX and compare the time of the gradient.
-3. Train the model on a toy data set.
+1. Decide on the gate change in `src/STADE.jl` (count the split of the sum for a group with a bias-gradient atomic). Run the corpus, the zero-trip suite and mpnn_gather before and after.
+2. Find the cause of the cuBLAS `NOT_INITIALIZED` error on the first layer, or keep the tile route for narrow products.
+3. Speed up the bias-gradient seed kernels (1.8 ms each) and the output layer (2.2 ms).
+4. Write the same loss in JAX and compare the time of the gradient.
+5. Train the model on a toy data set.

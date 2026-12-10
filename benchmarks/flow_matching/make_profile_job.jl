@@ -1,5 +1,6 @@
-# make_profile_job.jl: build job PROF1, a V100 profile of the CUDA adjoint and of the CUDA loss at the PF6 size.
-# The job prints the CUDA.@profile summary (device kernels: calls, total, average) in one JSON line.
+# make_profile_job.jl: build job PF9, a V100 profile of the CUDA adjoint and of the CUDA loss at the PF6 size.
+# The job prints one JSON line with the device time per kernel (summed from CUDA.@profile records, per run).
+# Name the job PF-something: the login-node poller ignored jobs named PROF*.
 # Run: julia make_profile_job.jl OUTDIR [NB NH NF]
 include(joinpath(@__DIR__, "..", "..", "src", "STADE.jl"))
 using JSON3
@@ -28,12 +29,22 @@ call_loss() = (fill!(gl, 0.0); GB.fm_loss_cuda(gl, g[:x0], g[:x1], g[:tt], g[:fr
 for _ in 1:3; call_adj(); call_loss(); end
 CUDA.synchronize()
 function summary_of(f, reps)
-    buf = IOBuffer()
-    CUDA.@profile io = buf begin
+    prof = CUDA.@profile begin
         for _ in 1:reps; f(); end
         CUDA.synchronize()
     end
-    return String(take!(buf))
+    d = prof.device
+    agg = Dict{String,Any}()
+    for i in eachindex(d.name)
+        nm = d.name[i]
+        e = get!(agg, nm, Dict{String,Any}("calls" => 0, "total_ms" => 0.0, "grid" => string(d.grid[i]), "block" => string(d.block[i])))
+        e["calls"] += 1
+        e["total_ms"] += 1000 * (d.stop[i] - d.start[i])
+    end
+    rows = [Dict("name" => k, "calls" => v["calls"], "total_ms_per_run" => v["total_ms"] / reps, "grid" => v["grid"], "block" => v["block"]) for (k, v) in agg]
+    sort!(rows; by = r -> -r["total_ms_per_run"])
+    total = sum(r["total_ms_per_run"] for r in rows)
+    return Dict("device_ms_per_run" => total, "kernels" => rows)
 end
 reps = 5
 res = Dict{String,Any}("device" => CUDA.name(CUDA.device()), "nb" => nb, "n_h" => n_h, "n_f" => n_f, "reps" => reps)
@@ -42,5 +53,5 @@ try; res["adjoint_profile"] = summary_of(call_adj, reps); catch e; res["adjoint_
 try; res["loss_profile"] = summary_of(call_loss, reps); catch e; res["loss_profile_error"] = sprint(showerror, e); end
 println(JSON3.write(res))
 """
-open(joinpath(out, "PROF1.json"), "w") do io; JSON3.write(io, Dict("input" => Dict("_script" => script, "_topology" => "gpu_v100"))); end
-println("PROF1 ", filesize(joinpath(out, "PROF1.json")), " bytes")
+open(joinpath(out, "PF9.json"), "w") do io; JSON3.write(io, Dict("input" => Dict("_script" => script, "_topology" => "gpu_v100"))); end
+println("PF9 ", filesize(joinpath(out, "PF9.json")), " bytes")
