@@ -1,0 +1,1 @@
+{"device":"Tesla V100-PCIE-16GB","ok":true,"adam":[{"n":1000,"rel_err":1.3713860739941447e-16,"elements_changed":1000},{"n":1000000,"rel_err":1.6850044754161561e-16,"elements_changed":1000000}],"sampler":[{"nb":1000,"n_h":32,"n_f":4,"rel_err":1.2224221626254379e-16,"elements_changed":2000},{"nb":65536,"n_h":128,"n_f":8,"rel_err":9.365660031265501e-17,"elements_changed":131072}]}
