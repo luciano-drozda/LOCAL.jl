@@ -48,6 +48,8 @@ The option `--clean-ld` of `benchmarks/stade_vs_jax/cluster/build_job.py` and th
 | `make_rome_job.py` | Builds a payload for the `cpu_parallel_rome` partition. It runs all CPU validators in parallel. |
 | `results/PF20` to `PF26` | V100 results. |
 | `results/ROME2.json` | First rome run of the validators. |
+| `results/ROME3.json` | The 11 failed tasks with the old STADE.jl. All 11 fail the same way. |
+| `results/ROME4.json` | The 11 tasks with the fixed tests. All 11 pass. |
 
 ## Rome run
 
@@ -57,4 +59,5 @@ The 11 other tasks failed because of tests, not because of STADE.
 Stale sabotage anchors, a hand-built atomic with an old form, a missing offload budget for `fm_loss`, and tile kernels in the JACC warp test caused the failures.
 The old STADE.jl produces the same anchor failures.
 The tests are fixed in the same commit.
-The fixed tasks run again on rome after the commit. Their result goes into `results/` when it arrives.
+ROME3 ran the 11 failed tasks with the old STADE.jl, and all 11 failed the same way.
+ROME4 ran them with the fixed tests, and all 11 passed. `validate_offload` reports 1016/1016 checks within budget.
