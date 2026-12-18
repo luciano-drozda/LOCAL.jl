@@ -49,6 +49,8 @@ The option `--clean-ld` of `benchmarks/stade_vs_jax/cluster/build_job.py` and th
 | `results/PF20` to `PF26` | V100 results. |
 | `results/ROME2.json` | First rome run of the validators. |
 | `results/ROME3.json` | The 11 failed tasks with the old STADE.jl. All 11 fail the same way. |
+| `results/FMP1.json`, `results/FMP3.json` | V100 corpus parity of `fm_loss` and `transformer` (FMP1) and of `fm_loss` at larger sizes (FMP3). |
+| `results/ZT2.json` | Zero-trip run with the named coverage gap. |
 | `results/ROME4.json` | The 11 tasks with the fixed tests. All 11 pass. |
 
 ## Rome run
@@ -61,3 +63,31 @@ The old STADE.jl produces the same anchor failures.
 The tests are fixed in the same commit.
 ROME3 ran the 11 failed tasks with the old STADE.jl, and all 11 failed the same way.
 ROME4 ran them with the fixed tests, and all 11 passed. `validate_offload` reports 1016/1016 checks within budget.
+
+## GPU parity of the corpus (V100)
+
+FMP1 ran `fm_loss` and `transformer` with the default small integers.
+All 8 checks passed (adjoint and HVP, CUDA and JACC).
+Every check changed elements (855 to 18231).
+The sizes were small (`n_h` = 3, `nb` = 5), so the new route did not run.
+
+FMP3 ran `fm_loss` with `n_f` = 49, `n_h` = 42 and `nb` = 52.
+All 4 checks passed.
+The largest relative error against the CPU result is 1.3e-11 for the adjoint and 2.6e-10 for the HVP.
+The CPU result and the device result both differ from the truth by about the same amount, so the check passed through the truth value.
+The adjoint changed 93893 elements and the HVP changed 187862 elements.
+
+FMP2 asked for integers from 128 to 192 and failed before it ran a kernel.
+The baseline generator gives every array the same length, and `fm_loss` indexes by `n_h * (2 + 2 * n_f)`.
+That product is larger than the limit of 4096 that the call set.
+The large-size timing runs PF23 and PF25 cover the sizes above 100.
+
+## Zero-trip run
+
+`validate_zerotrip` reports 650 of 668 checks passed.
+The other 18 checks are 6 kernels with 3 modes each.
+These kernels write nothing when all integers are 0, 1 or 2.
+The baseline generator rejects each draw without a signal, so it fails after 256 attempts.
+This is a gap in coverage, not a defect.
+The validator now names the 6 kernels and counts only failures outside this gap.
+ZT2 shows the new report: "650/668 checks passed, 18 in the known gap".

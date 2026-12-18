@@ -3112,7 +3112,7 @@ julia validate_corpus.jl affine_loss.jl  # one kernel
 julia validate_corpus_flags.jl           # all four flag combinations
 julia validate_ii_coverage.jl            # fusion coverage floor
 julia validate_offload.jl                # GPU coverage ceiling, no GPU needed
-julia validate_zerotrip.jl               # integer draws that include zero
+julia validate_zerotrip.jl               # integer draws that include zero  # 18 checks of 6 kernels are a known gap (no signal for n <= 2)
 julia validate_gpu_arglayout.jl          # adjoint/HVP call layout, no GPU needed
 julia validate_gpu_stack_compare.jl      # stack comparison in the parity script, no GPU needed
 julia validate_if_nesting.jl             # nested ifs, branch scalars, nested retiring writes, early-stage size terms, with sabotage

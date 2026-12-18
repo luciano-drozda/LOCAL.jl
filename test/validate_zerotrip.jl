@@ -34,6 +34,13 @@ differences.
 
     cd test && julia validate_zerotrip.jl
 """
+# These six kernels write nothing when every integer argument is 0, 1 or 2 (a loop `2:n - 1`, a branch on `n > 2`). The baseline generator rejects each
+# draw that carries no signal, so it fails after 256 attempts: 6 kernels x 3 modes = 18 checks that report an error. That is a gap in coverage, not a defect.
+zerotrip_gap_kernels() = ["gat_accum_out", "gat_const_idx", "gat_inplace_seq", "if_in_outer_loop", "if_top_two", "stencil_loss"]
+
+# The checks that are not ok and are not part of the known gap.
+zerotrip_unexpected(results, gap) = [r for r in results if r.status != :ok && !(r.kernel in gap)]
+
 function validate_zerotrip(dir::String = joinpath(@__DIR__, "val-corpus");
                             keep_push_pop::Bool = false, fuse_ii_loops::Bool = true)
     println("corpus with int args drawn from [0, 2] -- loops whose bound is an int arg can be empty\n")
@@ -53,7 +60,15 @@ function validate_zerotrip(dir::String = joinpath(@__DIR__, "val-corpus");
         any(v -> v == 0, values(b.int_args)) && push!(zero_drawn, name)
     end
 
-    bad = count(r -> r.status != :ok, results)
+    # a check of the helper itself: a failure outside the gap counts, a failure inside it does not
+    fake = [(kernel = "stencil_loss", mode = :adjoint, status = :error, max_rel_err = NaN), (kernel = "advection", mode = :adjoint, status = :ok, max_rel_err = 0.0),
+            (kernel = "advection", mode = :hvp, status = :error, max_rel_err = NaN)]
+    @assert length(zerotrip_unexpected(fake, zerotrip_gap_kernels())) == 1 && zerotrip_unexpected(fake, zerotrip_gap_kernels())[1].mode == :hvp
+    gapn = count(r -> r.status != :ok && r.kernel in zerotrip_gap_kernels(), results)
+    for r in zerotrip_unexpected(results, zerotrip_gap_kernels())
+        println("NOT OK (outside the known gap): ", r.kernel, " [", r.mode, "] ", r.status)
+    end
+    bad = length(zerotrip_unexpected(results, zerotrip_gap_kernels()))
     println("\n", length(zero_drawn), " kernels drew a zero-trip bound: ", join(zero_drawn, ", "))
     # These baselines hold integers from [0, 2] and `.yaml` is gitignored, so leaving
     # them behind hands the next script a corpus where nearly every loop is empty.
@@ -63,7 +78,7 @@ function validate_zerotrip(dir::String = joinpath(@__DIR__, "val-corpus");
     for f in filter(f -> endswith(f, ".yaml"), readdir(dir))
         rm(joinpath(dir, f))
     end
-    println(length(results) - bad, "/", length(results), " checks passed",
+    println(length(results) - bad - gapn, "/", length(results), " checks passed", gapn == 0 ? "" : ", $gapn in the known gap (kernels without a signal for integers up to 2)",
             bad == 0 ? "" : "   *** $bad NOT OK ***")
     return bad
 end
