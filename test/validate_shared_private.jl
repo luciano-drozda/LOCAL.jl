@@ -59,9 +59,41 @@ function private_unit_checks(S)
     nsync = length(findall("sync_threads()", ps))
     check(nsync == 2, "the rewritten kernel has exactly two barriers ($nsync)")
     body = [x for x in p.args[2].args if !(x isa LineNumberNode)]
-    guard_ok = any(x -> x isa Expr && x.head == :if && x.args[1] == :(__tid <= n), body)
-    check(guard_ok && !any(x -> x isa Expr && x.head == :if && x.args[1] == :(__tid > n), body), "the thread guard became a predicate around the body")
+    # v0.10.7: the guard became a grid-stride loop, `while __tid <= n ... __tid = __tid + __pstride end`, and the stride is the thread count of the grid
+    loops = [x for x in body if x isa Expr && x.head == :while && x.args[1] == :(__tid <= n)]
+    guard_ok = length(loops) == 1
+    lastrhs = guard_ok ? [x for x in loops[1].args[2].args if !(x isa LineNumberNode)][end] : nothing
+    check(guard_ok && lastrhs == :(__tid = __tid + __pstride) && !any(x -> x isa Expr && x.head in (:if, :while) && x.args[1] == :(__tid > n), body), "the thread guard became a grid-stride loop around the body")
+    check(any(x -> x == :(__pstride = (gridDim()).x * (blockDim()).x), body), "the stride is gridDim * blockDim and is set before the loop")
+    ipos = findfirst(x -> x == :(__pstride = (gridDim()).x * (blockDim()).x), body); lpos = findfirst(x -> x isa Expr && x.head == :while, body)
+    check(ipos !== nothing && lpos !== nothing && ipos < lpos, "the stride comes before the loop")
+    check(count(x -> x isa Expr && x.head == :while, body) == 1 && occursin("__tid <= n", ps) && !occursin("if __tid <= n", ps), "the body runs in one loop and not under an if")
     check(count(x -> x isa Expr && x.head == :return, body) == 1 && body[end] == :(return nothing), "the only return is the last statement")
+
+    # v0.10.7: the host caps the blocks of a private launch (the kernel loops over tiles), through the backend key or STADE_PRIVATE_BLOCKS
+    check(S.cgen_private_blocks_default() == 5120 && S.cgen_private_blocks(cuda) == 5120, "the default cap is 5120 blocks")
+    check(S.cgen_private_blocks(merge(cuda, (private_blocks = 5,))) == 5, "the backend key private_blocks sets the cap")
+    withenv("STADE_PRIVATE_BLOCKS" => "7") do
+        check(S.cgen_private_blocks(cuda) == 7, "STADE_PRIVATE_BLOCKS=7 sets the cap")
+    end
+    for (v, want) in (("junk", 5120), ("-1", 5120), ("0", 0))
+        withenv("STADE_PRIVATE_BLOCKS" => v) do
+            check(S.cgen_private_blocks(cuda) == want, "STADE_PRIVATE_BLOCKS=$v gives the cap $want")
+        end
+    end
+    check(S.cgen_private_nblocks(:nb, merge(cuda, (private_blocks = 0,))) == :nb, "a cap of 0 leaves the block count unchanged")
+    check(occursin("min(nb, 9)", src(S.cgen_private_nblocks(:nb, merge(cuda, (private_blocks = 9,))))), "a cap of 9 gives min(nb, 9)")
+    fake = (parr = [:bb], pstraight = Set{Symbol}(), a = (ka_name = Symbol("kern_a!"), count = :(m * n)))
+    flaunch = Meta.parse("@cuda threads = nthread_per_block blocks = nbl kern_a!(bb, m, n)")
+    sstmts = S.cgen_seed_launch_stmts(flaunch, flaunch, Meta.parse("kern_a!(bb, m, n)"), fake, merge(cuda, (private_blocks = 11,)))
+    stext = src(sstmts[end])
+    check(occursin("blocks = min(nbl, 11)", stext) && occursin("blocks = nbl ", stext), "the private seed launch has the capped blocks and the plain launch keeps its own")
+    pk = Expr(:function, Expr(:call, :kern!, :A, :B, :x, :src, :rp, :n, :m), Expr(:block, :(__tid = ((blockIdx()).x - 1) * (blockDim()).x + (threadIdx()).x), :(if __tid > n; return nothing; end), :(i = 1 + (__tid - 1)), binned..., :(return nothing)))
+    pstmt = S.cgen_launch_stmts((kind = :for, var = :i, lo = 1, step = 1, hi = :n, body = Expr(:block)), :kern, 1, [:A, :B, :x, :src, :rp, :n, :m], merge(cuda, (private_blocks = 6,)), [:A], Set{Symbol}())
+    ptext = src(Expr(:block, pstmt...))
+    check(occursin("blocks = min(max(1, Base.cld(div(n - 1, 1) + 1, nthread_per_block)), 6) shmem", ptext), "the private launch of a plain kernel has the capped blocks (min of the count and 6)")
+    pstmt0 = S.cgen_launch_stmts((kind = :for, var = :i, lo = 1, step = 1, hi = :n, body = Expr(:block)), :kern, 1, [:A, :B, :x, :src, :rp, :n, :m], merge(cuda, (private_blocks = 0,)), [:A], Set{Symbol}())
+    check(!occursin("min(max(1,", src(Expr(:block, pstmt0...))), "a cap of 0 leaves the private launch of a plain kernel with the plain block count")
     check(p.args[1].args[1] == :kern_p! && p.args[1].args[end] == :__po_A && length(p.args[1].args) == length(k.args[1].args) + 1, "the variant is named kern_p! and takes one offset argument per array")
     check(!occursin("__po_A >= 0", ps) && occursin("__sh_A", ps) && occursin("CuDynamicSharedArray", ps), "the variant has no branch on the offset and uses the shared copy")
     check(!occursin("A[", replace(ps, "__sh_A[" => "")) || occursin("A[__q] +=", ps), "the only global access to A is the flush")
@@ -208,7 +240,14 @@ function validate_shared_private(dir::String = joinpath(@__DIR__, "val-corpus");
             ("a mod by a variant is wide", "            cb === :inv || return :wide\n", ""),
             ("a kernel argument", "        a in fargs || continue\n", ""),
             ("cap on arrays", "        length(out) >= cgen_private_max_arrays() && break\n", ""),
-            ("predicate around the body", "Expr(:if, Expr(:call, :<=, :__tid, n_iter), Expr(:block, rewrite(parts.rest)...))", "Expr(:if, Expr(:call, :<, :__tid, n_iter), Expr(:block, rewrite(parts.rest)...))"),
+            ("loop around the body", "Expr(:while, Expr(:call, :<=, :__tid, n_iter), Expr(:block, rewrite(parts.rest)..., Expr(:(=), :__tid, Expr(:call, :+, :__tid, stride))))", "Expr(:while, Expr(:call, :<, :__tid, n_iter), Expr(:block, rewrite(parts.rest)..., Expr(:(=), :__tid, Expr(:call, :+, :__tid, stride))))"),
+            ("stride step of the loop", "Expr(:(=), :__tid, Expr(:call, :+, :__tid, stride))", "Expr(:(=), :__tid, Expr(:call, :+, :__tid, 1))"),
+            ("stride is the grid", "Expr(:call, :*, Expr(:., Expr(:call, :gridDim), QuoteNode(:x)), Expr(:., Expr(:call, :blockDim), QuoteNode(:x)))", "Expr(:call, :*, Expr(:., Expr(:call, :blockDim), QuoteNode(:x)), Expr(:., Expr(:call, :blockDim), QuoteNode(:x)))"),
+            ("private launch caps the blocks", "cgen_private_nblocks(Expr(:call, :max, 1, Expr(:call, Expr(:., :Base, QuoteNode(:cld)), n_iter, :nthread_per_block)), backend)", "Expr(:call, :max, 1, Expr(:call, Expr(:., :Base, QuoteNode(:cld)), n_iter, :nthread_per_block))"),
+            ("private seed launch caps the blocks", "Expr(:(=), o.args[1], cgen_private_nblocks(o.args[2], backend))", "Expr(:(=), o.args[1], o.args[2])"),
+            ("the default cap", "cgen_private_blocks_default() = 5120\n", "cgen_private_blocks_default() = 1\n"),
+            ("a negative cap is refused", "v === nothing || v < 0 ? cgen_private_blocks_default() : v", "v === nothing ? cgen_private_blocks_default() : v"),
+            ("a cap of 0 means no cap", "return cap > 0 ? Expr(:call, :min, nblocks, cap) : nblocks", "return Expr(:call, :min, nblocks, cap)"),
             ("barrier before the flush", "    push!(body, Expr(:call, :sync_threads))\n    append!(body, post)", "    append!(body, post)"),
             ("a warp site keeps the helper on the private array", "push!(out, e.head == :call ? Expr(:call, e.args[1], sh_arr, site.idx, site.val) :", "push!(out, false ? Expr(:call, e.args[1], sh_arr, site.idx, site.val) :"),
             ("worth test in the launch", "push!(conds, Expr(:call, :>=, n_iter, Expr(:call, :*, ratio, Expr(:call, :length, a))))", "push!(conds, true)"),

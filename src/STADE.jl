@@ -13272,6 +13272,21 @@ function cgen_private_straight_env()
     return v === nothing || v < 1 ? cgen_private_straight_default() : v
 end
 cgen_private_straight_threads(backend) = get(backend, :private_straight, cgen_private_straight_env())
+# A private launch has at most this many blocks, and each block loops over several tiles of the iteration space with a grid stride (v0.10.7). A block flushes its shared copy
+# once for all its tiles, so the global atomic adds of the flush fall from one copy per 256 iterations to one copy per block. 5120 blocks are 64 per SM of a V100 (80 SMs). PF33 (fm_loss adjoint): caps from 640 to 5120 gave 9.04 to 9.09 ms against 9.79 ms without a cap. KT2 (mpnn_gather, 1e6): the cap costs 1.2 % at 5120, 1.5 % at 2560 and 4 % at 1280, so the default is the high one. The other kit kernels do not change (KT1).
+# `private_blocks = n` in the backend or STADE_PRIVATE_BLOCKS=n in the environment sets the cap. 0 means no cap (one tile for each block, the launch of v0.10.6).
+# A value that is not an integer of at least 0 keeps the default.
+cgen_private_blocks_default() = 5120
+function cgen_private_blocks_env()
+    v = tryparse(Int, get(ENV, "STADE_PRIVATE_BLOCKS", ""))
+    return v === nothing || v < 0 ? cgen_private_blocks_default() : v
+end
+cgen_private_blocks(backend) = get(backend, :private_blocks, cgen_private_blocks_env())
+# the block count of a private launch: the plain count, capped
+function cgen_private_nblocks(nblocks, backend)
+    cap = cgen_private_blocks(backend)
+    return cap > 0 ? Expr(:call, :min, nblocks, cap) : nblocks
+end
 
 cgen_class_join(a::Symbol, b::Symbol) = (a === :wide || b === :wide) ? :wide : (a === :bnd || b === :bnd) ? :bnd : :inv
 
@@ -13468,7 +13483,10 @@ function cgen_private_kernel(kdef, arrs::Vector{Symbol}, backend)
     body = Any[parts.head]
     append!(body, pre)
     push!(body, Expr(:call, :sync_threads))
-    push!(body, Expr(:if, Expr(:call, :<=, :__tid, n_iter), Expr(:block, rewrite(parts.rest)...)))
+    # a grid stride: the thread runs the tiles __tid, __tid + stride, ... of the iteration space. With one tile for each block the loop runs once.
+    stride = :__pstride
+    push!(body, Expr(:(=), stride, Expr(:call, :*, Expr(:., Expr(:call, :gridDim), QuoteNode(:x)), Expr(:., Expr(:call, :blockDim), QuoteNode(:x)))))
+    push!(body, Expr(:while, Expr(:call, :<=, :__tid, n_iter), Expr(:block, rewrite(parts.rest)..., Expr(:(=), :__tid, Expr(:call, :+, :__tid, stride)))))
     push!(body, Expr(:call, :sync_threads))
     append!(body, post)
     push!(body, emit_return_nothing())
@@ -13513,7 +13531,7 @@ function cgen_launch_stmts(stmt, owner::Symbol, idx::Int, fargs::Vector{Symbol},
     n_iter = cgen_trip_count(stmt.lo, stmt.step, stmt.hi)
     pn = Symbol("__pn_", idx)
     (out, offs, cond) = cgen_private_host_test(arrs, straight, n_iter, pn, "__po_", idx, backend)
-    nblocks = Expr(:call, :max, 1, Expr(:call, Expr(:., :Base, QuoteNode(:cld)), n_iter, :nthread_per_block))
+    nblocks = cgen_private_nblocks(Expr(:call, :max, 1, Expr(:call, Expr(:., :Base, QuoteNode(:cld)), n_iter, :nthread_per_block)), backend)
     call = Expr(:call, cgen_private_kernel_name(cgen_kernel_fname(owner, idx, backend)), fargs..., offs...)
     private = Expr(:macrocall, backend.launch_macro, nothing,
                    Expr(:(=), backend.threads_kw, :nthread_per_block),
@@ -17400,7 +17418,9 @@ function cgen_seed_launch_stmts(plain_launch, launch, ka_call, A, backend)
     pn = Symbol("__spn_", tag)
     (out, offs, cond) = cgen_private_host_test(arrs, A.pstraight, n_iter, pn, "__spo_", tag, backend)
     pcall = Expr(:call, cgen_private_kernel_name(A.a.ka_name), ka_call.args[2:end]..., offs...)
-    private = Expr(:macrocall, backend.launch_macro, nothing, launch.args[3:end-1]..., Expr(:(=), :shmem, pn), pcall)
+    # the block count of the plain launch, capped (the private kernel loops over tiles)
+    popts = Any[o isa Expr && o.head == :(=) && o.args[1] === backend.blocks_kw ? Expr(:(=), o.args[1], cgen_private_nblocks(o.args[2], backend)) : o for o in launch.args[3:end-1]]
+    private = Expr(:macrocall, backend.launch_macro, nothing, popts..., Expr(:(=), :shmem, pn), pcall)
     push!(out, emit_if(cond, Any[private], Any[plain_launch]))
     return out
 end

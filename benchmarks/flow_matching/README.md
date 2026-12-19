@@ -38,6 +38,7 @@ The GPU adjoint was slow, compared with the GPU loss (see "Timing" and "Profile"
 | `make_rule_job.jl` | Builds the V100 job that times the adjoint under the rule of v0.10.4 and of v0.10.5 (PF32). |
 | `fm_jax.py` | The flow-matching loss in JAX (float64) and the timer of its gradient (JX1). |
 | `make_jax_job.jl` | Builds the V100 job that times STADE and JAX on the same inputs and compares the gradients (JX1). |
+| `make_cap_job.jl` | Builds the V100 job that times the adjoint under several caps of the blocks of the private seed launch (PF33). |
 | `results/PF*.json` | V100 results (one JSON line per job). |
 | `../contraction_gate/` | Scripts and results of the route-gate fix (PF20 to PF26). |
 
@@ -211,9 +212,28 @@ The new rule is 19 % faster by the median and 18 % by the minimum. The medians o
 FMP4 ran the GPU parity of `fm_loss` with `n_h` = 93, `n_f` = 102 and `nb` = 105. The bias arrays have 93 elements, so only the new rule takes the private seed kernel. All 4 checks passed (adjoint and HVP, CUDA and JACC). The adjoint changed 404583 elements and the HVP changed 809916 elements. The largest relative error against the CPU is 2.0e-11 for the adjoint and 9.3e-9 for the HVP. The CPU result and the device result differ from the truth by about the same amount (the baseline is a finite difference), so the checks passed through the truth value.
 The kit kernels `mlp3_push`, `mpnn_gather` and `transformer_block` have the new host test in their generated code. Their arrays have 16, 64 or at least 1024 elements at the benchmark sizes. Both rules give the same launch there, so they were not timed again.
 
+### Change in v0.10.7 (PF33, KT1, KT2, FMP5)
+
+STADE v0.10.7 caps the blocks of a private seed launch at 5120. The private kernel now loops over tiles with a grid stride. Each block adds into its shared copy for many tiles and flushes the copy once. The switch `STADE_PRIVATE_BLOCKS=n` (or the backend key `private_blocks = n`) sets the cap. `0` means no cap (the launch of v0.10.6).
+PF33 times the `fm_loss` adjoint (V100, nb=65536, n_h=128, median of 21 runs, gradients compared with the uncapped run, `make_cap_job.jl`).
+
+| Cap (blocks) | Adjoint (median) | Adjoint (minimum) | Largest relative difference to the uncapped run |
+|---|---|---|---|
+| none | 9.790 ms | 9.721 ms | 0 |
+| 320 | 9.513 ms | 9.103 ms | 9.0e-15 |
+| 640 | 9.091 ms | 9.076 ms | 9.5e-15 |
+| 1280 | 9.494 ms | 9.074 ms | 1.0e-14 |
+| 2560 | 9.063 ms | 9.018 ms | 8.9e-15 |
+| 5120 | 9.039 ms | 8.979 ms | 1.2e-14 |
+
+The cap of 5120 is 7.7 % faster by the median and 7.6 % by the minimum. The adjoint takes 4.6 times the loss (9.04 and 1.95 ms). The 1024-thread blocks of PF32 gave 9.47 ms. The cap gives 9.04 ms with blocks of 256 threads.
+The cap changes the launch of 7 kit kernels (the generated text of `conv3x3`, `conv3x3w`, `mlp3`, `mlp3_push`, `mpnn_gather`, `transformer_block` and `unet2` differs). KT1 timed 5 of them at all sizes with the cap of 2560 and without a cap (same job, same V100). The adjoint times of the capped run are 0.999 to 1.015 times the uncapped times at all 14 benchmark sizes. The largest is `mpnn_gather` at 1e6 (see below). The sizes called `tiny` (0.03 to 0.5 ms) differ by up to 6 %, which is the noise of such short runs.
+KT2 timed `mpnn_gather` at 1e6 with other caps: no cap 27.09 ms, cap 5120 27.41 ms (+1.2 %), cap 2560 27.49 ms (+1.5 %), cap 1280 28.17 ms (+4.0 %). This is why the default is the high cap of 5120. `mpnn_gather` loses about 1 % and `fm_loss` gains 8 %.
+FMP5 ran the GPU parity of `fm_loss` (adjoint and HVP, CUDA and JACC, `n_h` = 93) with `STADE_PRIVATE_BLOCKS=2` set in the job. All 4 checks passed with the same errors as FMP4. The job does not show that the cap was active in the generated code. PF33 shows it (the generated text differs and the gradients agree at nb=65536 with 6 caps). The CPU shim runs the loop with 3 and 2 blocks over 13 and 113 tiles (`validate_seed_private.jl`).
+
 ### What is left
 
-1. PF31 gives total times only. The time of each seed kernel at 1024 threads is not measured. A block that loops over several tiles before it flushes would lower the atomic count further.
+1. Done in v0.10.7 (7.7 % gain). The time of each seed kernel after the change is not measured (a profile like PF30 would show it).
 2. The output layer kernel (2.2 ms against 0.36 ms for the loss) has 128 threads that add to the same shared slot in each step of its `k` loop. This is the weight gradient of a 2 x 128 matrix. It is a contraction with a long sum (65536), and the contraction route does not take it.
 3. The test above did not run the other kernels of the kit with a relaxed rule. A change of the default needs the timing of `mpnn_gather` first. The private seed kernel keeps `mpnn_gather` as fast as before (PF22), and a new rule must keep this.
 

@@ -27,7 +27,7 @@ module CUDA
 
 using Random
 
-export @cuda, threadIdx, blockIdx, blockDim, CuDynamicSharedArray, sync_threads
+export @cuda, threadIdx, blockIdx, blockDim, gridDim, CuDynamicSharedArray, sync_threads
 
 mutable struct State
     tid::Int
@@ -44,12 +44,14 @@ mutable struct State
     gx::Int                          # blockIdx().x, .y and .z of the running block (bx is the linear block number)
     gy::Int
     gz::Int
+    gdim::Int                        # gridDim().x, the number of blocks of the running launch
 end
-const ST = State(0, 0, 0, 0, Dict{Tuple{Int,Int},NTuple{3,Set{Int}}}(), 1, 0, 0, Float64[], nothing, Dict{Tuple{Int,Int},NTuple{3,Set{NTuple{3,Int}}}}(), 1, 1, 1)
+const ST = State(0, 0, 0, 0, Dict{Tuple{Int,Int},NTuple{3,Set{Int}}}(), 1, 0, 0, Float64[], nothing, Dict{Tuple{Int,Int},NTuple{3,Set{NTuple{3,Int}}}}(), 1, 1, 1, 1)
 const VIOLATIONS = NamedTuple[]
 const NEXTID = Ref(0)
 const LAUNCHES = Ref(0)
 const LAUNCHED = String[]   # name of every kernel launched, in order
+const BLOCKS = Tuple{String,Int}[]   # (kernel name, number of blocks) of every launch of a kernel (a cuBLAS call has none), in order
 const FREED = Any[]   # every array passed to unsafe_free!
 # Order in which one launch runs its logical threads: :ascending, :descending or :shuffled. A kernel whose
 # result depends on it has a race; one that passes under all three is only known to be order-insensitive here.
@@ -125,6 +127,7 @@ allowscalar(::Bool) = nothing
 threadIdx() = (x = ST.tx, y = ST.ty)
 blockIdx() = (x = ST.gx, y = ST.gy, z = ST.gz)
 blockDim() = (x = ST.bdim,)
+gridDim() = (x = ST.gdim,)
 
 # Shared memory and the block barrier exist only inside a launch with a two-dimensional block, where each thread of a block is a task and
 # sync_threads hands control back to the scheduler. Two accesses conflict when the threads differ and either the blocks differ or no barrier
@@ -210,6 +213,7 @@ function launch(f, args::Tuple, th::Tuple, bl::Union{Integer,Tuple}, sh::Integer
     LAUNCHES[] += 1
     push!(LAUNCHED, string(nameof(f)))
     nx, ny = th
+    push!(BLOCKS, (string(nameof(f)), bl isa Tuple ? bl[1] : bl))
     n = nx * ny
     nbx, nby, nbz = bl isa Tuple ? (bl..., ntuple(_ -> 1, 3 - length(bl))...) : (bl, 1, 1)
     blocks = collect(1:nbx * nby * nbz)
@@ -249,6 +253,7 @@ function launch(f, args::Tuple, th::Tuple, bl::Union{Integer,Tuple}, sh::Integer
                 ST.gy = ((b - 1) ÷ nbx) % nby + 1
                 ST.gz = (b - 1) ÷ (nbx * nby) + 1
                 ST.bdim = nx
+                ST.gdim = nbx
                 put!(resume[k], nothing)
                 take!(paused[k]) === :done && (alive[k] = false)
                 isempty(errs) || (ST.chans = nothing; ST.tid = 0; throw(errs[1]))
@@ -308,6 +313,7 @@ function launch_1d(f, args::Tuple, th::Integer, bl::Integer)
     empty!(ST.log)
     LAUNCHES[] += 1
     push!(LAUNCHED, string(nameof(f)))
+    push!(BLOCKS, (string(nameof(f)), bl))
     tids = collect(1:(th * bl))
     ORDER[] == :descending && reverse!(tids)
     ORDER[] == :shuffled && Main.STADE.val_shuffle!(RNG[], tids)
@@ -319,6 +325,7 @@ function launch_1d(f, args::Tuple, th::Integer, bl::Integer)
         ST.gz = 1
         ST.tx = (tid - 1) % th + 1
         ST.bdim = th
+        ST.gdim = bl
         f(args...)
     end
     ST.tid = 0

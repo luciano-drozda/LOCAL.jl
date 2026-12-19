@@ -29,10 +29,10 @@ function sp_run_body(src::String, entry::Symbol, args, contraction::Int, shared_
     Core.eval(Main, plan.host)
     host = plan.host.args[1].args[1]
     dev = Any[a isa AbstractArray ? Main.CUDA.TArray(copy(a)) : a for a in args]
-    empty!(Main.CUDA.LAUNCHED); empty!(Main.CUDA.VIOLATIONS)
+    empty!(Main.CUDA.LAUNCHED); empty!(Main.CUDA.BLOCKS); empty!(Main.CUDA.VIOLATIONS)
     Base.invokelatest(getfield(Main, host), dev...)
     outs = Any[a isa Main.CUDA.TArray ? copy(a.data) : a for a in dev]
-    return (outs = outs, launched = copy(Main.CUDA.LAUNCHED), conflicts = copy(Main.CUDA.VIOLATIONS), plan = plan)
+    return (outs = outs, launched = copy(Main.CUDA.LAUNCHED), blocks = copy(Main.CUDA.BLOCKS), conflicts = copy(Main.CUDA.VIOLATIONS), plan = plan)
 end
 sp_kernel_names(plan) = [string(k.args[1].args[1]) for k in plan.kernels]
 sp_is_seed_private(nm) = occursin("_a_p!", nm)
@@ -93,6 +93,26 @@ function validate_seed_private()
     hund = sp_args(5; n = 48, m = 67, k = 5, nb = 100)
     r = sp_run(src, :con_adj, hund, 1, true); rb = sp_run(src, :con_adj, hund, 1, false)
     check(any(sp_is_seed_private, r.launched) && con_relerr(r, rb) <= 1e-12, "an array of 100 elements in blocks of 256 takes the private seed kernel and agrees with the plain one")
+    # v0.10.7: the private seed kernel loops over tiles (a grid stride) and the host caps its blocks, so a block flushes its shared copy once for several tiles.
+    # 48 x 67 = 3216 threads give 13 blocks of 256. The cap changes the number of blocks of the private launch and nothing else.
+    pblocks(r) = [b for (nm, b) in r.blocks if sp_is_seed_private(nm)]
+    check(STADE.cgen_private_blocks(STADE.cgen_backend_cuda()) == 5120, "the default cap is 5120 blocks")
+    for (envv, want, msg) in (("3", [3], "a cap of 3 blocks gives 3 blocks (4 tiles for each block)"), ("12", [12], "a cap of 12 blocks gives 12 blocks"), ("13", [13], "a cap of 13 blocks changes nothing"),
+                              ("1000", [13], "a cap above the block count changes nothing"), ("0", [13], "a cap of 0 means no cap"), ("junk", [13], "a cap that is no number keeps the default"), ("-5", [13], "a negative cap keeps the default"))
+        withenv("STADE_PRIVATE_BLOCKS" => envv) do
+            r = sp_run(src, :con_adj, hund, 1, true); rb = sp_run(src, :con_adj, hund, 1, false)
+            check(pblocks(r) == want && con_relerr(r, rb) <= 1e-12 && isempty(r.conflicts), "STADE_PRIVATE_BLOCKS=$envv: $msg (blocks $(pblocks(r)), error $(round(con_relerr(r, rb), sigdigits = 3)), conflicts $(length(r.conflicts)))")
+        end
+    end
+    # the same cap through the backend key
+    cap2 = STADE.cgen_backend_cuda()
+    check(STADE.cgen_private_blocks(merge(cap2, (private_blocks = 7,))) == 7, "the backend key private_blocks sets the cap")
+    # a launch with many tiles for each block gives the same sums as the plain kernel: 48 x 600 threads, a cap of 2 blocks
+    many = sp_args(7; n = 48, m = 600, k = 5, nb = 100)
+    withenv("STADE_PRIVATE_BLOCKS" => "2") do
+        r = sp_run(src, :con_adj, many, 1, true); rb = sp_run(src, :con_adj, many, 1, false)
+        check(pblocks(r) == [2] && con_relerr(r, rb) <= 1e-12 && isempty(r.conflicts) && any(x -> x isa AbstractArray && any(!=(0.0), x), r.outs[4:6]), "113 tiles over 2 blocks: the private seed kernel agrees with the plain one (error $(round(con_relerr(r, rb), sigdigits = 3)))")
+    end
     # the same array of 100 elements with a block-wide bias index is not refused when the array is accumulated inside a loop: not tested here (no seed shape has it)
     # the generator keeps at most cgen_private_max_arrays() arrays in shared memory, the rest stay atomic adds on the global array
     cap = STADE.cgen_private_max_arrays()
