@@ -10,7 +10,7 @@ Can STADE differentiate a small flow-matching model and port it to the GPU?
 
 Yes. The gradient is correct on the CPU and on the V100.
 The GPU adjoint is correct at a large size too.
-The GPU adjoint was slow, compared with the GPU loss (see "Timing" and "Profile"). STADE v0.10.0 fixes the cause. The adjoint now takes 12.9 ms, about 6.6 times the loss (see "Fix in v0.10.0").
+The GPU adjoint was slow, compared with the GPU loss (see "Timing" and "Profile"). STADE v0.10.0 fixes the cause. The adjoint now takes 12.9 ms, about 6.6 times the loss (see "Fix in v0.10.0"). The profile of the rest is in "Remaining gap".
 
 ## What the model does
 
@@ -34,6 +34,7 @@ The GPU adjoint was slow, compared with the GPU loss (see "Timing" and "Profile"
 | `gpu_report.jl` | Offload decisions for the generated GPU code. |
 | `gen_gpu_parity.jl`, `make_jobs.jl` | Build the V100 parity and timing jobs. |
 | `make_profile_job.jl` | Builds the V100 profile job (per-kernel device time). Job names that start with PROF are ignored by the login-node poller: use another name, for example PF9. |
+| `make_block_job.jl` | Builds the V100 job that times the adjoint at other block sizes and with a relaxed seed rule (PF31). It patches the generated text only. |
 | `results/PF*.json` | V100 results (one JSON line per job). |
 | `../contraction_gate/` | Scripts and results of the route-gate fix (PF20 to PF26). |
 
@@ -159,6 +160,46 @@ With the new rule alone (PF20, before the private seed kernel) mpnn_gather at 1e
 
 The files are in `benchmarks/contraction_gate/results/`. `make_fm_job.jl` and `wrap_clean_ld.py` in `benchmarks/contraction_gate/` build the jobs PF23 to PF26.
 
+## Remaining gap (PF30, PF31)
+
+PF30 repeats the profile of PF9 with STADE v0.10.3 (V100, nb=65536, n_h=128, device time per call, sum of 5 runs divided by 5).
+The adjoint takes 13.08 ms and the loss takes 1.95 ms (6.7 times).
+
+| Part of the adjoint (PF30) | Time |
+|---|---|
+| 3 bias-gradient seed kernels (`fm_loss_b_7_a`, `_8_a`, `_9_a`), 1.77 ms each | 5.30 ms |
+| cuBLAS gemm kernels (5 kernel types, 12 calls per run) | 4.61 ms |
+| Output layer kernel (`fm_loss_b_6_p`) | 2.19 ms |
+| All other kernels | 0.98 ms |
+
+The loss takes 1.02 ms in its 3 gemm calls, 0.36 ms in the output layer kernel and 0.51 ms in 3 activation kernels.
+
+### Cause of the seed kernel time
+
+Each seed kernel has 8.4 million threads. Each thread adds one value to one of 128 bias-gradient slots. That is 65536 atomic adds on each address.
+STADE has a shared-memory variant for such a kernel (`_a_p`). The host test refuses it here. A bias array with one add per thread needs 4 threads per element. The array has 128 elements, so a block needs 512 threads. The kit uses 256.
+The profile shows the plain kernel name (`..._7_a_`) and confirms the refusal.
+
+### Test of the cause (PF31)
+
+PF31 times the same adjoint with text patches of the generated code. STADE.jl is not changed. Each variant ran 21 times after a warm-up (median, CUDA events around the host function). All gradients agree with the default to 1.4e-14 (relative to the largest element).
+
+| Variant | Adjoint | Times the loss (1.95 ms) | Largest relative difference to the default |
+|---|---|---|---|
+| Default (256 threads per block) | 12.46 ms | 6.4 | 0 |
+| Rule relaxed to 1 thread per element | 10.10 ms | 5.2 | 1.4e-14 |
+| 512 threads per block | 9.95 ms | 5.1 | 1.3e-14 |
+| 1024 threads per block | 9.51 ms | 4.9 | 1.2e-14 |
+
+The shared-memory variant removes part of the cost only. A block of 256 threads still flushes 128 slots, so the global atomic adds fall by a factor of 2. A block of 1024 threads falls by a factor of 8.
+The time of the adjoint at 9.5 ms is about 4.9 times the loss. The floor is near 4 to 5 ms, from the gemm calls alone (4.6 ms).
+
+### What is left
+
+1. PF31 gives total times only. The time of each seed kernel at 1024 threads is not measured. A block that loops over several tiles before it flushes would lower the atomic count further.
+2. The output layer kernel (2.2 ms against 0.36 ms for the loss) has 128 threads that add to the same shared slot in each step of its `k` loop. This is the weight gradient of a 2 x 128 matrix. It is a contraction with a long sum (65536), and the contraction route does not take it.
+3. The test above did not run the other kernels of the kit with a relaxed rule. A change of the default needs the timing of `mpnn_gather` first. The private seed kernel keeps `mpnn_gather` as fast as before (PF22), and a new rule must keep this.
+
 ## Limits
 
 - No training was done. The test shows that the gradient is correct, not that the model learns.
@@ -173,6 +214,6 @@ The files are in `benchmarks/contraction_gate/results/`. `make_fm_job.jl` and `w
 ## Next steps (open)
 
 1. Remove the system cuBLAS path from `cluster_env.sh` on the login node (see PF21).
-2. Speed up the bias-gradient seed kernels (1.8 ms each at n_h=128) and the output layer (2.2 ms).
+2. Relax the seed rule or add a block that loops over tiles (see "Remaining gap"). Time `mpnn_gather` and the other kernels of the kit before a change of the default. Then speed up the output layer (2.2 ms).
 3. Write the same loss in JAX and compare the time of the gradient.
 4. Train the model on a toy data set.
