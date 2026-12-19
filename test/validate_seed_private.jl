@@ -85,10 +85,14 @@ function validate_seed_private()
     few = sp_args(3; n = 48, m = 3, k = 5)
     r = sp_run(src, :con_adj, few, 1, true); rb = sp_run(src, :con_adj, few, 1, false)
     check(!any(sp_is_seed_private, r.launched) && con_relerr(r, rb) <= 1e-12, "too few threads per element keeps the plain seed kernel")
-    # an array of 100 elements fits the budget and the ratio (3216 threads), but four threads per element do not fit a block of 256
-    mid = sp_args(5; n = 48, m = 67, k = 5, nb = 100)
+    # an array of 200 elements fits the budget and the ratio (3216 threads), but two threads per element do not fit a block of 256
+    mid = sp_args(5; n = 48, m = 67, k = 5, nb = 200)
     r = sp_run(src, :con_adj, mid, 1, true); rb = sp_run(src, :con_adj, mid, 1, false)
-    check(!any(sp_is_seed_private, r.launched) && con_relerr(r, rb) <= 1e-12, "an array of 100 elements in blocks of 256 keeps the plain seed kernel")
+    check(!any(sp_is_seed_private, r.launched) && con_relerr(r, rb) <= 1e-12, "an array of 200 elements in blocks of 256 keeps the plain seed kernel")
+    # v0.10.5: an array of 100 elements has two threads per element in a block of 256 and takes the private seed kernel (four were needed before)
+    hund = sp_args(5; n = 48, m = 67, k = 5, nb = 100)
+    r = sp_run(src, :con_adj, hund, 1, true); rb = sp_run(src, :con_adj, hund, 1, false)
+    check(any(sp_is_seed_private, r.launched) && con_relerr(r, rb) <= 1e-12, "an array of 100 elements in blocks of 256 takes the private seed kernel and agrees with the plain one")
     # the same array of 100 elements with a block-wide bias index is not refused when the array is accumulated inside a loop: not tested here (no seed shape has it)
     # the generator keeps at most cgen_private_max_arrays() arrays in shared memory, the rest stay atomic adds on the global array
     cap = STADE.cgen_private_max_arrays()

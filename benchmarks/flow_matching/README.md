@@ -35,6 +35,7 @@ The GPU adjoint was slow, compared with the GPU loss (see "Timing" and "Profile"
 | `gen_gpu_parity.jl`, `make_jobs.jl` | Build the V100 parity and timing jobs. |
 | `make_profile_job.jl` | Builds the V100 profile job (per-kernel device time). Job names that start with PROF are ignored by the login-node poller: use another name, for example PF9. |
 | `make_block_job.jl` | Builds the V100 job that times the adjoint at other block sizes and with a relaxed seed rule (PF31). It patches the generated text only. |
+| `make_rule_job.jl` | Builds the V100 job that times the adjoint under the rule of v0.10.4 and of v0.10.5 (PF32). |
 | `results/PF*.json` | V100 results (one JSON line per job). |
 | `../contraction_gate/` | Scripts and results of the route-gate fix (PF20 to PF26). |
 
@@ -193,6 +194,20 @@ PF31 times the same adjoint with text patches of the generated code. STADE.jl is
 
 The shared-memory variant removes part of the cost only. A block of 256 threads still flushes 128 slots, so the global atomic adds fall by a factor of 2. A block of 1024 threads falls by a factor of 8.
 The time of the adjoint at 9.5 ms is about 4.9 times the loss. The floor is near 4 to 5 ms, from the gemm calls alone (4.6 ms).
+
+### Change in v0.10.5 (PF32, FMP4)
+
+STADE v0.10.5 lowers the number of block threads per element for a straight-line bias array from 4 to 2. The switch `STADE_PRIVATE_STRAIGHT=4` (or the backend key `private_straight = 4`) restores the old rule. PF32 times both rules in one job (same V100, median of 21 runs, gradients compared with the old rule).
+
+| Variant (PF32) | Adjoint (median) | Adjoint (minimum) | Largest relative difference to the old rule |
+|---|---|---|---|
+| Old rule (4 threads per element) | 13.23 ms | 12.39 ms | 0 |
+| New rule (2 threads per element) | 10.66 ms | 10.10 ms | 1.5e-14 |
+| New rule, 1024 threads per block | 9.47 ms | 9.42 ms | 1.2e-14 |
+
+The new rule is 19 % faster by the median and 18 % by the minimum. The medians of PF31 and PF32 differ by 6 % for the old rule, so the V100 timing has this spread.
+FMP4 ran the GPU parity of `fm_loss` with `n_h` = 93, `n_f` = 102 and `nb` = 105. The bias arrays have 93 elements, so only the new rule takes the private seed kernel. All 4 checks passed (adjoint and HVP, CUDA and JACC). The adjoint changed 404583 elements and the HVP changed 809916 elements. The largest relative error against the CPU is 2.0e-11 for the adjoint and 9.3e-9 for the HVP. The CPU result and the device result differ from the truth by about the same amount (the baseline is a finite difference), so the checks passed through the truth value.
+The kit kernels `mlp3_push`, `mpnn_gather` and `transformer_block` have the new host test in their generated code. Their arrays have 16, 64 or at least 1024 elements at the benchmark sizes. Both rules give the same launch there, so they were not timed again.
 
 ### What is left
 

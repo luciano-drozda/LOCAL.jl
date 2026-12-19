@@ -96,10 +96,33 @@ function private_unit_checks(S)
     check(r[end] == false, "fewer than $(S.cgen_private_min_ratio(cuda)) threads per element of the larger array is refused (3199 < 3200)")
     (r, _) = offsets(100, 50; n = 3200)
     check(r[end] == true, "at $(S.cgen_private_min_ratio(cuda)) threads per element the array is kept (3200)")
-    (r, _) = offsets(100; straight = [:A])
-    check(r[end] == false, "a straight-line array of 100 elements in blocks of 256 is refused (4 * 100 > 256)")
-    (r, _) = offsets(64; straight = [:A])
-    check(r[end] == true, "a straight-line array of 64 elements in blocks of 256 is kept (4 * 64 = 256)")
+    # v0.10.5: a straight-line array needs 2 block threads per element (4 before). PF31: 128 elements in blocks of 256 took the adjoint of fm_loss from 12.46 to 10.10 ms
+    check(S.cgen_private_straight_threads(cuda) == 2, "the default is 2 block threads per element for a straight-line array")
+    (r, _) = offsets(128; straight = [:A])
+    check(r[end] == true, "a straight-line array of 128 elements in blocks of 256 is kept (2 * 128 = 256)")
+    (r, _) = offsets(129; straight = [:A])
+    check(r[end] == false, "a straight-line array of 129 elements in blocks of 256 is refused (2 * 129 > 256)")
+    (r, _) = offsets(129; straight = [:A], ntb = 1024)
+    check(r[end] == true, "a straight-line array of 129 elements in blocks of 1024 is kept")
+    (r, _) = offsets(100; straight = [:A], be = merge(cuda, (private_straight = 4,)))
+    check(r[end] == false, "private_straight = 4 restores the old rule: 100 elements in blocks of 256 are refused (4 * 100 > 256)")
+    (r, _) = offsets(64; straight = [:A], be = merge(cuda, (private_straight = 4,)))
+    check(r[end] == true, "private_straight = 4: 64 elements in blocks of 256 are kept (4 * 64 = 256)")
+    (r, _) = offsets(256; straight = [:A], be = merge(cuda, (private_straight = 1,)))
+    check(r[end] == true, "private_straight = 1: 256 elements in blocks of 256 are kept")
+    (r, _) = offsets(257; straight = [:A], be = merge(cuda, (private_straight = 1,)))
+    check(r[end] == false, "private_straight = 1: 257 elements in blocks of 256 are refused")
+    withenv("STADE_PRIVATE_STRAIGHT" => "4") do
+        check(S.cgen_private_straight_threads(cuda) == 4, "STADE_PRIVATE_STRAIGHT=4 sets the rule of v0.10.4")
+        (r, _) = offsets(100; straight = [:A])
+        check(r[end] == false, "STADE_PRIVATE_STRAIGHT=4: 100 elements in blocks of 256 are refused")
+    end
+    withenv("STADE_PRIVATE_STRAIGHT" => "junk") do
+        check(S.cgen_private_straight_threads(cuda) == 2, "a value that is not a number keeps the default")
+    end
+    withenv("STADE_PRIVATE_STRAIGHT" => "0") do
+        check(S.cgen_private_straight_threads(cuda) == 2, "a value below 1 keeps the default")
+    end
     (r, _) = offsets(100; straight = Symbol[])
     check(r[end] == true, "an array accumulated in a loop does not need the block test")
     (r, _) = offsets(100; be = merge(cuda, (private_min_ratio = 7,)), n = 699)
@@ -190,6 +213,10 @@ function validate_shared_private(dir::String = joinpath(@__DIR__, "val-corpus");
             ("a warp site keeps the helper on the private array", "push!(out, e.head == :call ? Expr(:call, e.args[1], sh_arr, site.idx, site.val) :", "push!(out, false ? Expr(:call, e.args[1], sh_arr, site.idx, site.val) :"),
             ("worth test in the launch", "push!(conds, Expr(:call, :>=, n_iter, Expr(:call, :*, ratio, Expr(:call, :length, a))))", "push!(conds, true)"),
             ("block test for a straight-line array", "a in straight && push!(conds,", "false && push!(conds,"),
+            ("block test uses the rule value", "Expr(:call, :*, cgen_private_straight_threads(backend), Expr(:call, :length, a))", "Expr(:call, :*, 4, Expr(:call, :length, a))"),
+            ("the default is 2 threads per element", "cgen_private_straight_default() = 2\n", "cgen_private_straight_default() = 4\n"),
+            ("a value below 1 is refused", "v === nothing || v < 1 ? cgen_private_straight_default() : v", "v === nothing ? cgen_private_straight_default() : v"),
+            ("a value that is no number is refused", "v === nothing || v < 1 ? cgen_private_straight_default() : v", "v === nothing ? 4 : (v < 1 ? cgen_private_straight_default() : v)"),
             ("budget in the launch", "fits = Expr(:call, :<=, pn, cgen_private_max_bytes())", "fits = true"),
             ("the else branch is the original kernel", "emit_if(cond, Any[private], plain_stmts)", "emit_if(cond, Any[private], Any[private])"),
             ("offsets rounded to 8 bytes", "Expr(:call, :*, 8, Expr(:call, Expr(:., :Base, QuoteNode(:cld)), Expr(:call, :*, Expr(:call, :length, a), Expr(:call, :sizeof, Expr(:call, :eltype, a))), 8))", "Expr(:call, :*, Expr(:call, :length, a), Expr(:call, :sizeof, Expr(:call, :eltype, a)))"),

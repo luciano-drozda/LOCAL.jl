@@ -2096,7 +2096,7 @@ launch-macro vendor means writing one such function and nothing else.
 
 **The rule.** `cgen_contraction_gate(resid, conv)` is the one function that both call sites use (`cgen_contraction_apply` for CUDA and `jgen_contraction_apply` for JACC). By default it returns `true` for every group, so every group counts the split. `STADE_TILE_GATE=0` restores the rule of v0.9.x. The tile counts and the 240-block target are V100 values. The switch lets you compare the two rules on another GPU model.
 
-**The private seed kernel.** The seed kernel `<name>_a!` of a group now has a variant `<name>_a_p!` (CUDA, `shared_private = true`). It adds each small bias array in shared memory by block and adds the block result to the global array once. The helper `cgen_seed_launch_stmts` writes the launch. It uses the same host test as the plain kernels (`cgen_private_host_test`): the arrays fit in 8192 bytes, the launch has at least 32 threads for each element, and a straight-line array has 4 threads for each element in a block of 256. If a test fails, the host launches the old seed kernel. JACC has no shared memory, so its seed kernel does not change.
+**The private seed kernel.** The seed kernel `<name>_a!` of a group now has a variant `<name>_a_p!` (CUDA, `shared_private = true`). It adds each small bias array in shared memory by block and adds the block result to the global array once. The helper `cgen_seed_launch_stmts` writes the launch. It uses the same host test as the plain kernels (`cgen_private_host_test`): the arrays fit in 8192 bytes, the launch has at least 32 threads for each element, and a straight-line array has 2 block threads for each element (4 until v0.10.4, see `cgen_private_straight_threads`). The backend key `private_straight = n` or `STADE_PRIVATE_STRAIGHT=n` sets the number. 4 restores the rule of v0.10.4. If a test fails, the host launches the old seed kernel. JACC has no shared memory, so its seed kernel does not change.
 
 **Measured on the V100** (`benchmarks/contraction_gate/results`, `benchmarks/flow_matching/README.md`):
 
@@ -2113,6 +2113,8 @@ Without the private seed kernel, the new rule made mpnn_gather 1.8 times slower 
 **The cuBLAS error is not in STADE.** `CUBLAS_STATUS_NOT_INITIALIZED` on shapes such as 18 rows and a 65536-long sum comes from `libcublasLt.so.12` in the system path `/softs/nvidia/hpc_sdk/.../math_libs/lib64`, which the job `LD_LIBRARY_PATH` lists. The probe `benchmarks/contraction_gate/cublas_probe.jl` (PF21) passes all shapes when these entries are removed. The kit option `build_job.py --clean-ld` removes them for the runs of a job. The permanent fix is in `cluster_env.sh`.
 
 **Byte identity.** With the default rule, the generated text of 2466 corpus sections (adjoint, adjoint with fusion, HVP; CUDA and JACC) changes only where a seed kernel or a gate changes: `transformer.jl` (CUDA, private seed kernels) and the new corpus kernel `fm_loss.jl`. With `STADE_TILE_GATE=0` the text of v0.9.x returns, except for the private seed kernels.
+
+**The rule of v0.10.5.** A straight-line bias array (one add per thread) needs 2 block threads per element, not 4. Before, an array of 65 to 128 elements in blocks of 256 stayed on plain atomic adds. PF31 and PF32 measured `fm_loss` (128 elements): 12.46 ms before and 10.10 ms with the new rule. The change touches the host test only. No kernel text changes. For the kit kernels (mlp3_push, mpnn_gather, transformer_block) the generated text differs in the host test only, and no array of a benchmark size lies between the two rules (the arrays have 16, 64 or at least 1024 elements). Only `fm_loss` changes its launch at the sizes tested.
 
 **Tests.** `julia test/validate_seed_private.jl` (the private seed kernel: cases that must and must not privatize, and three launch guards with sabotage). `julia test/validate_contraction_gate.jl` (the route cases for both backends, the rule, and three sabotage cases). The CPU shim `test/ownership_shim.jl` now runs a launch with dynamic shared memory as a block of threads, honours byte offsets of shared arrays and has an atomic add on shared memory.
 
@@ -2981,7 +2983,7 @@ only accumulates into it, every index is thread-invariant or depends on the
 thread through `mod` by an invariant, some index varies in the kernel, and it
 is a kernel argument. The host launches the variant only when every
 qualifying array fits 8192 bytes, there are at least 32 threads per element,
-and an array accumulated under no loop has four block threads per element.
+and an array accumulated under no loop has two block threads per element (four until v0.10.4; `STADE_PRIVATE_STRAIGHT=4` restores it).
 One array that does not fit keeps the whole kernel on the original. A warp-helper
 site keeps the helper on the private array. The CPU ownership shim has no shared
 memory, so `validate_ownership` runs with `shared_private = false`.

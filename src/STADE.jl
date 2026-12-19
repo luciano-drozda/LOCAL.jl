@@ -13262,6 +13262,16 @@ cgen_private_max_bytes() = 8192
 # this ratio the host passes -1 and the kernel runs its plain atomics. `shared_private = r` (an integer) sets the ratio; 0 privatizes whenever the array fits.
 cgen_private_min_ratio(backend) = get(backend, :private_min_ratio, 32)
 cgen_private_max_arrays() = 8
+# An array with one add per thread (no loop) pays off when a block has at least this many threads per element: the block flushes its whole copy, so the global
+# atomic adds fall by the block size divided by the array length. Two threads per element halve them. The value was 4 before v0.10.5. PF31 (V100, fm_loss,
+# 128 elements in blocks of 256) went from 12.46 to 10.10 ms. `private_straight = n` in the backend or STADE_PRIVATE_STRAIGHT=n in the environment sets it
+# (4 restores the rule of v0.10.4). A value that is not an integer of at least 1 keeps the default.
+cgen_private_straight_default() = 2
+function cgen_private_straight_env()
+    v = tryparse(Int, get(ENV, "STADE_PRIVATE_STRAIGHT", ""))
+    return v === nothing || v < 1 ? cgen_private_straight_default() : v
+end
+cgen_private_straight_threads(backend) = get(backend, :private_straight, cgen_private_straight_env())
 
 cgen_class_join(a::Symbol, b::Symbol) = (a === :wide || b === :wide) ? :wide : (a === :bnd || b === :bnd) ? :bnd : :inv
 
@@ -13468,9 +13478,9 @@ end
 
 # Host statements of one launch. Every array gets a byte offset, packed in order and rounded to 8. The private variant is launched when the total fits
 # the budget and every array pays off, otherwise the plain kernel. An array pays off when the launch has at least `ratio` threads per element, since
-# each block flushes its whole copy, and, if its accumulations sit under no loop (one add per thread), when a block has at least four threads per element.
+# each block flushes its whole copy, and, if its accumulations sit under no loop (one add per thread), when a block has at least `cgen_private_straight_threads` threads per element.
 # The host half of every private launch: the offsets of the private arrays in the dynamic shared memory (in bytes, each rounded up to 8), and the condition
-# that picks the private kernel: the arrays fit the byte budget, the launch has enough threads for each array and a straight-line array has four threads for each element.
+# that picks the private kernel: the arrays fit the byte budget, the launch has enough threads for each array and a straight-line array has `cgen_private_straight_threads` block threads for each element.
 # `po_prefix` and `tag` name the offset variables.
 function cgen_private_host_test(arrs::Vector{Symbol}, straight, n_iter, pn::Symbol, po_prefix::String, tag, backend)
     out = Any[Expr(:(=), pn, 0)]
@@ -13485,7 +13495,7 @@ function cgen_private_host_test(arrs::Vector{Symbol}, straight, n_iter, pn::Symb
         push!(out, Expr(:(=), pn, Expr(:call, :+, pn, bytes)))
         if ratio > 0
             push!(conds, Expr(:call, :>=, n_iter, Expr(:call, :*, ratio, Expr(:call, :length, a))))
-            a in straight && push!(conds, Expr(:call, :<=, Expr(:call, :*, 4, Expr(:call, :length, a)), :nthread_per_block))
+            a in straight && push!(conds, Expr(:call, :<=, Expr(:call, :*, cgen_private_straight_threads(backend), Expr(:call, :length, a)), :nthread_per_block))
         end
     end
     fits = Expr(:call, :<=, pn, cgen_private_max_bytes())
@@ -17381,7 +17391,7 @@ end
 # tiled kernel per atomic statement.
 # The launch of the seed kernel of an adjoint contraction group. The seed kernel keeps the atomic adds that are not twin statements (a bias gradient summed over all rows). When it adds into small
 # arrays, a private variant adds them in shared memory by block and adds each block copy to the global array once, as the private variant of a plain kernel does (cgen_launch_stmts). The host
-# picks the variant when every array fits the budget and pays off (threads per element, and four threads per element when the add sits under no loop), and launches the plain seed kernel otherwise.
+# picks the variant when every array fits the budget and pays off (threads per element, and `cgen_private_straight_threads` block threads per element when the add sits under no loop), and launches the plain seed kernel otherwise.
 function cgen_seed_launch_stmts(plain_launch, launch, ka_call, A, backend)
     arrs = A.parr
     isempty(arrs) && return Any[plain_launch]
