@@ -51,6 +51,7 @@ The option `--clean-ld` of `benchmarks/stade_vs_jax/cluster/build_job.py` and th
 | `results/ROME3.json` | The 11 failed tasks with the old STADE.jl. All 11 fail the same way. |
 | `results/FMP1.json`, `results/FMP3.json` | V100 corpus parity of `fm_loss` and `transformer` (FMP1) and of `fm_loss` at larger sizes (FMP3). |
 | `results/ZT2.json` | Zero-trip run with the named coverage gap. |
+| `results/JX1.json` | V100: STADE v0.10.5 against JAX 0.12.0 on the gradient of `fm_loss` at 4 sizes (adjoint 1.2 to 1.6 times the JAX gradient). |
 | `results/ROME6.json` | 19 CPU validators on STADE v0.10.5 (private seed rule: 2 block threads per element). All 19 pass. |
 | `results/PF32.json`, `results/FMP4.json` | V100: `fm_loss` adjoint under the old and the new rule (13.23 and 10.66 ms), and GPU parity with 93-element bias arrays (4/4). |
 | `results/CG1.json` | `validate_sabotage_anchors`, `validate_house_rules` and `validate_conv_gather` (with its two repaired sabotage cases). All 3 pass. |

@@ -36,6 +36,8 @@ The GPU adjoint was slow, compared with the GPU loss (see "Timing" and "Profile"
 | `make_profile_job.jl` | Builds the V100 profile job (per-kernel device time). Job names that start with PROF are ignored by the login-node poller: use another name, for example PF9. |
 | `make_block_job.jl` | Builds the V100 job that times the adjoint at other block sizes and with a relaxed seed rule (PF31). It patches the generated text only. |
 | `make_rule_job.jl` | Builds the V100 job that times the adjoint under the rule of v0.10.4 and of v0.10.5 (PF32). |
+| `fm_jax.py` | The flow-matching loss in JAX (float64) and the timer of its gradient (JX1). |
+| `make_jax_job.jl` | Builds the V100 job that times STADE and JAX on the same inputs and compares the gradients (JX1). |
 | `results/PF*.json` | V100 results (one JSON line per job). |
 | `../contraction_gate/` | Scripts and results of the route-gate fix (PF20 to PF26). |
 
@@ -215,10 +217,33 @@ The kit kernels `mlp3_push`, `mpnn_gather` and `transformer_block` have the new 
 2. The output layer kernel (2.2 ms against 0.36 ms for the loss) has 128 threads that add to the same shared slot in each step of its `k` loop. This is the weight gradient of a 2 x 128 matrix. It is a contraction with a long sum (65536), and the contraction route does not take it.
 3. The test above did not run the other kernels of the kit with a relaxed rule. A change of the default needs the timing of `mpnn_gather` first. The private seed kernel keeps `mpnn_gather` as fast as before (PF22), and a new rule must keep this.
 
+## Comparison with JAX (JX1)
+
+JX1 times the gradient of the same loss in STADE v0.10.5 (CUDA adjoint) and in JAX 0.12.0 (float64, `jax.jit` of `jax.grad`). The reference is `fm_jax.py`. The job is built by `make_jax_job.jl`. The V100 is the same one for both. The timer is the same: the host clock around one call and a device synchronization, 5 warm-up calls, then 30 timed calls, median. STADE resets its gradient buffers before each call, outside the timer. JAX needs no reset.
+JAX gives two gradients. `grad all` has the 12 inputs of the STADE adjoint (the batch and the time as well). `grad weights` has the 8 weights only, which a training step needs.
+
+| nb | n_h | STADE loss | JAX loss | STADE adjoint | JAX grad all | JAX grad weights | Adjoint / JAX all | Adjoint / JAX weights |
+|---|---|---|---|---|---|---|---|---|
+| 8192 | 64 | 0.186 ms | 0.383 ms | 0.988 ms | 0.833 ms | 0.756 ms | 1.19 | 1.31 |
+| 65536 | 128 | 1.960 ms | 2.642 ms | 9.451 ms | 6.800 ms | 6.085 ms | 1.39 | 1.55 |
+| 262144 | 128 | 6.550 ms | 9.055 ms | 33.910 ms | 22.370 ms | 21.292 ms | 1.52 | 1.59 |
+| 65536 | 256 | 4.849 ms | 5.839 ms | 23.738 ms | 14.887 ms | 14.404 ms | 1.59 | 1.65 |
+
+- The STADE adjoint is 1.2 to 1.6 times the time of the JAX gradient with all inputs, and 1.3 to 1.65 times the time of the JAX gradient with weights only.
+- The STADE loss is faster than the JAX loss at all 4 sizes (0.49, 0.74, 0.72 and 0.83 of the JAX time).
+- The JAX gradient takes 2.2 to 2.6 times its loss. The STADE adjoint takes 4.8 to 5.3 times its loss. This ratio is the part of the gap that STADE can still reduce (see "What is left").
+- The gradients agree. At the first size (nb=8192, n_h=64) the largest relative difference between STADE and JAX is 1.6e-15 over all 12 gradients. The reference was also compared with the STADE CPU adjoint on a small case before the job (below 1e-15).
+- The adjoint divided by the loss was about 44 in v0.9.x. It is now 4.8 to 5.3 for STADE, against 2.2 to 2.6 for JAX. No JAX time existed before JX1, so the gap with JAX was not known earlier.
+
+Limits of this comparison:
+- JAX uses the XLA fusion of the whole graph. The two timers include the launch time of the host. The inputs of STADE are copied back before each call, and this can change the cache state (the same limit as in `../stade_vs_jax/PROCEDURE.md`).
+- One V100, one run of the job. The spread between the 25 % and 75 % quantiles of the STADE adjoint is below 1 % of the median. The spread between runs of the job is not measured (the medians of PF31 and PF32 differ by 6 % for the same code).
+- n_f is 8 in all cases. The inputs are random values. No model was trained.
+
 ## Limits
 
 - No training was done. The test shows that the gradient is correct, not that the model learns.
-- No comparison with JAX was made. The timing above has no reference.
+- The comparison with JAX covers the loss and its gradient on one GPU (see "Comparison with JAX"). It does not cover a training step.
 - The network is a small 2D toy MLP.
 - Only first derivatives were tested. Likelihood by an ODE adjoint is not tested.
 - The fix is measured on the V100 only. The tile counts and the 240-block target are V100 values.
@@ -230,5 +255,5 @@ The kit kernels `mlp3_push`, `mpnn_gather` and `transformer_block` have the new 
 
 1. Remove the system cuBLAS path from `cluster_env.sh` on the login node (see PF21).
 2. Relax the seed rule or add a block that loops over tiles (see "Remaining gap"). Time `mpnn_gather` and the other kernels of the kit before a change of the default. Then speed up the output layer (2.2 ms).
-3. Write the same loss in JAX and compare the time of the gradient.
+3. Done in JX1 (see "Comparison with JAX"). Next: repeat JX1 once to measure the spread between runs.
 4. Train the model on a toy data set.
