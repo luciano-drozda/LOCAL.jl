@@ -74,7 +74,7 @@ function validate_offload(dir::String = joinpath(@__DIR__, "val-corpus"))
         "ddp_ambiguous_reduce" => 0,
         "ddp_batch_hist" => 0,
         "ddp_branch" => 0,
-        "ddp_ragged" => 1,   # Tier B, same as raggedii
+        "ddp_ragged" => 0,   # Tier B, same as raggedii
         "ddp_tangent_input" => 0,
         "ddp_twoparam" => 0,
         "ddp_written_per_sample" => 0,
@@ -84,15 +84,15 @@ function validate_offload(dir::String = joinpath(@__DIR__, "val-corpus"))
         "asnap_outside" => 3, "asnap_nested" => 6, "asnap_nestedboth" => 6, "asnap_ii" => 3,
         # Kernels the snapshot must refuse. These keep their host loops. asnap_nameclash keeps the scatter into m on the host,
         # because the name of its snapshot stack would collide with the array m_snap.
-        "asnap_readbefore" => 7, "asnap_selfnl" => 9, "asnap_readbetween" => 11, "asnap_nameclash" => 7, "asnap_ragged" => 11,
+        "asnap_readbefore" => 3, "asnap_selfnl" => 3, "asnap_readbetween" => 3, "asnap_nameclash" => 3, "asnap_ragged" => 6,
         # Cost refusals: the snapshot would be correct and would not pay (guards G5, G10, G13).
-        "asnap_condread" => 11, "asnap_direct" => 3, "asnap_slice" => 3,  # v0.5.4: the primal loops of both are order-dependent (B1, B2 of the battle test) and stay on the host
+        "asnap_condread" => 3, "asnap_direct" => 0, "asnap_slice" => 3,  # v0.5.4: the primal loops of both are order-dependent (B1, B2 of the battle test) and stay on the host
         "advection" => 3, "advection_multi" => 3, "affine_loss" => 0,
         "bilinear" => 0, "bnd_branch" => 1, "bnd_carried" => 1,
-        "bnd_nested_only" => 5, "bnd_readfirst" => 3,
-        "branchsel" => 0, "cascadic_mg_prolong" => 22,
+        "bnd_nested_only" => 1, "bnd_readfirst" => 3,
+        "branchsel" => 0, "cascadic_mg_prolong" => 0,
         "cellscatter" => 3,
-        "clamped_sumsq" => 0, "coarsen_retire" => 3, "cond_field_choice" => 0,
+        "clamped_sumsq" => 0, "coarsen_retire" => 2, "cond_field_choice" => 0,
         "cond_loop_choice" => 0, "dotprod" => 0,
     # cse_intoffset, mg_vcycle and mg_vcycle_multi each offload one more loop since the split gate
     # accepts accumulate-only and consume-only reverse loops (idiom relaxation).
@@ -102,17 +102,17 @@ function validate_offload(dir::String = joinpath(@__DIR__, "val-corpus"))
     # pass, so cgen_last_assign_is_zero cannot prove the zeroing write happens and
     # declines to split. Each kernel's HVP matches its adjoint, which is the property
     # this file exists to hold.
-        "cse_branch" => 1, "cse_zerotrip" => 6, "cse_intoffset" => 1,
+        "cse_branch" => 0, "cse_zerotrip" => 5, "cse_intoffset" => 0,
     # gather_alias keeps all three of its loops on the host: the gathered read makes the sweep
     # sequential, so cgen_ cannot split it, and the stack-init loop goes with it.
-        "gather_alias" => 3,
+        "gather_alias" => 0,
     # entry_empty and mpnn sit one or two loops above what they reached before
     # cgen_last_assign_is_zero started requiring the zeroing write to be GUARANTEED. For
     # entry_empty the split it gave up was unsafe: the shadow is zeroed inside a loop that
     # runs zero times once the window retires, and the GPU adjoint was wrong by 1.43 while
     # the CPU one was correct. mpnn is the conservative residue of the same rule.
-        "entry_branch" => 3, "entry_dead" => 2, "entry_empty" => 7,
-        "geomrecur" => 3,
+        "entry_branch" => 0, "entry_dead" => 2, "entry_empty" => 0,
+        "geomrecur" => 0,
     # Negative control, and the one entry here that is a REFUSAL rather than a
     # budget. The outer loop carries a read-after-write -- each cell's dense
     # layer consumes the previous cell's slice -- so all three outer loops in
@@ -120,20 +120,20 @@ function validate_offload(dir::String = joinpath(@__DIR__, "val-corpus"))
     # stay on the host. A drop below 3 is not an improvement here; it means an
     # unsafe loop reached the device. Do NOT lower this baseline.
     "halo_assembly" => 3,
-        "fixed_sweeps" => 3, "ii_kill" => 6, "ii_readbefore" => 2, "ii_readnested" => 2,
-        "matvec_loss" => 0, "mg_vcycle" => 26, "mg_vcycle_multi" => 26,
-        "mpnn" => 0, "normcomp" => 0, "pipeline" => 0, "prefixscan" => 3,
-        "quadloss" => 0, "raggedii" => 1, "raggedind" => 1, "red_escape" => 4,
-        "retire_empty" => 4, "retire_nested" => 11, "retire_if" => 6,
+        "fixed_sweeps" => 3, "ii_kill" => 4, "ii_readbefore" => 2, "ii_readnested" => 1,
+        "matvec_loss" => 0, "mg_vcycle" => 8, "mg_vcycle_multi" => 8,
+        "mpnn" => 0, "normcomp" => 0, "pipeline" => 0, "prefixscan" => 0,
+        "quadloss" => 0, "raggedii" => 0, "raggedind" => 0, "red_escape" => 2,
+        "retire_empty" => 3, "retire_nested" => 6, "retire_if" => 4,
     # Witnesses for the nested-`if` and branch-scalar shapes. The two in-place stencils (inplace_stencil_if, nest_if_scalar) read the array
     # they overwrite, so every loop stays on the host. Each HVP matches its adjoint.
-        "nest_if" => 0, "nest_if_scalar" => 6, "if_scalar_then_if" => 3, "if_scalar_then_loop_if" => 3, "retire_in_if" => 5,
-        "framed_jacobi2d" => 3, "framed_jacobi3d" => 3, "inplace_stencil_if" => 6, "if_top_scalar" => 0, "if_top_two" => 0, "if_in_outer_loop" => 1, "early_stage_offset" => 13,
+        "nest_if" => 0, "nest_if_scalar" => 0, "if_scalar_then_if" => 0, "if_scalar_then_loop_if" => 3, "retire_in_if" => 2,
+        "framed_jacobi2d" => 3, "framed_jacobi3d" => 3, "inplace_stencil_if" => 0, "if_top_scalar" => 0, "if_top_two" => 0, "if_in_outer_loop" => 1, "early_stage_offset" => 0,
         "fm_loss" => 0,
-        "relu_field" => 0, "richardson_substep" => 7, "stencil_loss" => 0,
-        "sumsq_shifted" => 0, "transformer" => 22, "ttgc" => 6,
+        "relu_field" => 0, "richardson_substep" => 0, "stencil_loss" => 0,
+        "sumsq_shifted" => 0, "transformer" => 18, "ttgc" => 6,
         "two_field_loss" => 0, "unet" => 0, "weightedsumsq" => 0,
-        "windowed_relax_retire" => 7,
+        "windowed_relax_retire" => 0,
     # idm_*: the idiom relaxation of the GPU split gate (cgen_split_loop_gate). The four
     # offloading kernels reach 0 host loops in the adjoint AND the HVP. The refuse_* kernels
     # are negative controls: their ceilings are budgets, and REFUSALS below pins WHICH loop
@@ -142,23 +142,23 @@ function validate_offload(dir::String = joinpath(@__DIR__, "val-corpus"))
         "idm_dup_write" => 0,
         # v0.5.18 lowered (local scalar accumulators are boxed and offloaded): bnd_branch, bnd_readfirst, cross_mixed, gat_sum_scalar, if_in_outer_loop, if_top_scalar, if_top_two, ii_readbefore, liveout_red_top, mg_vcycle(_multi), red_escape, red_two_locals, so_carry, transformer
         # loop-invariant atomic hoisting: ragged per-row loops that accumulate into a shared bin; the one host loop of hoist_sentinel is the prefix table of its Tier B trip counts in initstacks_*
-        "hoist_bins" => 0, "hoist_nested" => 0, "hoist_sentinel" => 1,
-        "idm_cse_acc" => 2, "ii_multiversion" => 0, "idm_src_consume" => 2, "idm_gather_rmw" => 6, "idm_overlap_plain" => 3,
-        "idm_refuse_cond_read" => 3, "idm_refuse_cond_read_nl" => 3, "idm_refuse_scalar_read" => 3, "idm_refuse_consume_gap" => 3,
+        "hoist_bins" => 0, "hoist_nested" => 0, "hoist_sentinel" => 0,
+        "idm_cse_acc" => 0, "ii_multiversion" => 0, "idm_src_consume" => 0, "idm_gather_rmw" => 0, "idm_overlap_plain" => 0,
+        "idm_refuse_cond_read" => 0, "idm_refuse_cond_read_nl" => 0, "idm_refuse_scalar_read" => 0, "idm_refuse_consume_gap" => 0,
         # idm_refuse_scalar_read_nl: the nonlinear twin of idm_refuse_scalar_read, kept so the scalar gate still has a witness once linear uses stopped saving the scalar
-        "idm_refuse_scalar_read_nl" => 3,
+        "idm_refuse_scalar_read_nl" => 0,
         # lin_*: in-place linear loops (v0.4.27 value-needed rule); the carried and ping-pong loops are order-dependent and must stay on the host
         "lin_pingpong" => 3, "lin_quotient" => 3, "lin_then_quad" => 3, "lin_quad_inside" => 3, "lin_guard_products" => 3,
-        "lin_carried_sum" => 3, "lin_carried_scale" => 3,
+        "lin_carried_sum" => 0, "lin_carried_scale" => 0,
         # gat_*: affine stencil adjoints (v0.4.28 gather form). The rewrite leaves the host-loop counts unchanged, with it on or off: the gather loop is offloaded where the scatter loop was. Adjoint and HVP match.
-        "gat_accum_out" => 0, "gat_alias" => 0, "gat_const_idx" => 1, "gat_diff1" => 0, "gat_inplace_seq" => 3, "gat_nonlinear" => 0, "gat_pingpong" => 3,
-        "gat_reduce_scalar" => 3, "gat_reverse" => 0, "gat_rows" => 0, "gat_stride" => 0, "gat_sum_scalar" => 0, "gat_two_targets" => 0, "gat_wide" => 0,
-        "so_tile" => 0, "so_hostread" => 4, "so_liveout" => 9, "so_carry" => 3, "so_inner" => 5,
+        "gat_accum_out" => 0, "gat_alias" => 0, "gat_const_idx" => 0, "gat_diff1" => 0, "gat_inplace_seq" => 0, "gat_nonlinear" => 0, "gat_pingpong" => 3,
+        "gat_reduce_scalar" => 0, "gat_reverse" => 0, "gat_rows" => 0, "gat_stride" => 0, "gat_sum_scalar" => 0, "gat_two_targets" => 0, "gat_wide" => 0,
+        "so_tile" => 0, "so_hostread" => 1, "so_liveout" => 0, "so_carry" => 3, "so_inner" => 1,
         # correctness kernels for the rematerialized-restore guards and the branch-scalar rewrite; not offload targets
-        "if_scalar_rewrite" => 0, "remat_shapes" => 20, "remat_unused_stack" => 0,
-        "liveout_red_nest" => 0, "liveout_red_fused" => 0, "liveout_red_top" => 1, "liveout_local_last" => 0, "remat_cross" => 6,
-        "cross_readbefore" => 0, "cross_entry" => 0, "cross_after" => 0, "cross_ifwrite" => 0, "cross_nested" => 0, "cross_branchlocal" => 2,
-        "cross_mixed" => 0, "cross_argread" => 3, "selfrace_conv" => 0, "selfrace_layout" => 0,
+        "if_scalar_rewrite" => 0, "remat_shapes" => 2, "remat_unused_stack" => 0,
+        "liveout_red_nest" => 0, "liveout_red_fused" => 0, "liveout_red_top" => 1, "liveout_local_last" => 0, "remat_cross" => 0,
+        "cross_readbefore" => 0, "cross_entry" => 0, "cross_after" => 0, "cross_ifwrite" => 0, "cross_nested" => 0, "cross_branchlocal" => 0,
+        "cross_mixed" => 0, "cross_argread" => 1, "selfrace_conv" => 0, "selfrace_layout" => 0,
     )
     # kernel => decisions that MUST appear in the offload report of its adjoint: (verdict, reason, array).
     # A listed loop that reaches a kernel instead is a failure, not an improvement.

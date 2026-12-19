@@ -51,6 +51,7 @@ The option `--clean-ld` of `benchmarks/stade_vs_jax/cluster/build_job.py` and th
 | `results/ROME3.json` | The 11 failed tasks with the old STADE.jl. All 11 fail the same way. |
 | `results/FMP1.json`, `results/FMP3.json` | V100 corpus parity of `fm_loss` and `transformer` (FMP1) and of `fm_loss` at larger sizes (FMP3). |
 | `results/ZT2.json` | Zero-trip run with the named coverage gap. |
+| `results/CG1.json` | `validate_sabotage_anchors`, `validate_house_rules` and `validate_conv_gather` (with its two repaired sabotage cases). All 3 pass. |
 | `results/ROME4.json` | The 11 tasks with the fixed tests. All 11 pass. |
 
 ## Rome run

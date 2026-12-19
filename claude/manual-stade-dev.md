@@ -3124,6 +3124,7 @@ julia validate_jacc_split.jl             # JACC split twin: units, coalesced lay
 julia validate_jacc_warp.jl              # JACC warp atomics: structure over the corpus, with sabotage, no GPU needed
 julia validate_contraction_gate.jl         # route gate of adjoint contraction groups: CUDA and JACC cases, rule, 3 sabotage cases (v0.10.0)
 julia validate_seed_private.jl             # block-private seed kernel of adjoint contraction groups (v0.10.0)
+julia validate_sabotage_anchors.jl       # every sabotage anchor of every validator matches src/STADE.jl once, seconds, no kernel run (v0.10.3)
 julia validate_jacc_contraction.jl        # JACC contraction tile twin: units, launch geometry, argument limit, 25 sabotage cases, no GPU needed
 julia validate_jacc_dead_pops.jl         # JACC dead stores and tile fill: units, file driver, fill gate, 8 sabotage cases, no GPU needed
 julia sab_phase_map.jl OUT.tsv LOG...    # rebuild test/sabotage_phases.tsv from a SAB_MAP=1 SAB_NOFF=1 sabotage run (v0.4.74)
@@ -3165,6 +3166,11 @@ defects.
 10. Keep a corpus kernel for every syntactic shape the analyses can
     encounter. When you add a mechanism, enumerate the shapes it can meet
     and check that one of each is represented.
+
+### Version number
+
+The `version` in `Project.toml` is the version of the commit prefix. A commit with the prefix `[v0.10.3]` sets `version = "0.10.3"` in the same commit.
+Run `julia validate_sabotage_anchors.jl` after each change of `src/STADE.jl`. A sabotage anchor that matches zero or two places is a stale test, and the long sabotage runs find it only after hours.
 
 ## VI.5 Self-check before returning STADE code
 

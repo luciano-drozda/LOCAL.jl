@@ -31,7 +31,7 @@ whole = ["validate_corpus", "validate_zerotrip", "validate_offload", "validate_h
          "validate_jacc_split", "validate_jacc_warp", "validate_jacc_dead_pops", "validate_conv_contraction", "validate_colblock", "validate_rowblock",
          "validate_merge_accum", "validate_primal_outputs", "validate_keep_forward", "validate_fresh_gradient", "validate_reuse_stored",
          "validate_dead_stack", "validate_corpus_flags", "validate_gpu_arglayout", "validate_gpu_callees", "validate_inbounds", "validate_baseline_attempts",
-         "validate_reserved_names", "validate_nested_names", "validate_freeze_names", "validate_shadow_names"]
+         "validate_reserved_names", "validate_nested_names", "validate_freeze_names", "validate_shadow_names", "validate_sabotage_anchors", "validate_conv_gather"]
 for n in whole:
     if os.path.exists(os.path.join(repo, "test", n + ".jl")):
         tasks[n] = f"julia --startup-file=no {n}.jl"
