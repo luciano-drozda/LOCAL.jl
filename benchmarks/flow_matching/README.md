@@ -390,6 +390,39 @@ PF37 profiles the adjoint at this size (V100, batch 8192, width 128, device time
 - The output layer kernel is 18 % of the adjoint. It is 2 outputs wide, so it does not use cuBLAS (see "Test of a split output layer"). The loss needs 0.03 to 0.05 ms for the same layer.
 - JAX takes 1.17 ms for the gradient. The cuBLAS kernels alone take 0.92 ms in STADE. So the part of STADE that is not cuBLAS (1.07 ms) is about 3 times the equivalent part of JAX, if JAX uses the same gemm time. I did not measure the kernels of JAX.
 
+### Profile of JAX at the training size (PJ1)
+
+PJ1 profiles the JAX gradient and the JAX training step at batch 8192 and width 128 on the V100 (`fm_jax_profile.py`, `make_jax_profile_job.jl`). The profile uses `jax.profiler.trace`. The program reads the device plane of the trace (20 calls, device time per call). JAX 0.12.0, float64. The numbers can be compared with PF37 (STADE, same size). They come from two separate jobs.
+
+| Part (device time per call, ms) | JAX gradient | STADE adjoint (PF37) |
+|---|---|---|
+| Total | 1.21 (33 kernels) | 1.99 (45 launches) |
+| cuBLAS kernels (gemm, split-k reduction, scaling) | 0.90 | 0.92 |
+| All other kernels | 0.31 | 1.07 |
+
+- The gemm time is the same in both. JAX calls cublasLt (`__cublas$lt$matmul`, 11 calls) and gets the same dgemm kernels as STADE. The gap is not in the matrix products.
+- JAX needs 12 fused kernels for the rest. The largest are two `loop_divide_exponential_fusion` calls (0.104 ms together), two `input_add_reduce_fusion` calls (0.094 ms, a reduction fused with the elementwise part), `wrapped_tanh` (0.033 ms) and one `input_multiply_reduce_fusion` call (0.032 ms). The other 8 kernels take 0.04 ms together.
+- STADE spends the 1.07 ms in three groups. The output layer kernel takes 0.35 ms (JAX does this layer with its gemm calls). The three seed kernels take 0.38 ms. The tile kernels of the first layer and the small kernels take 0.34 ms (JAX needs about 0.04 ms for the equivalent work).
+- Each seed kernel of STADE takes 0.12 to 0.13 ms. JAX takes about 0.1 ms for a SiLU layer (an elementwise kernel plus a reduction kernel) and 0.065 ms for the tanh layer. So the seed kernels are close to JAX (0.38 against about 0.27 ms) and are not the main gap.
+- The whole JAX training step has 47 device events and 1.27 ms of device time. The batch draw and the Adam update take about 0.06 ms inside it. The measured step is 1.15 ms (TR2). The profile adds some time.
+
+Where the 1.2 ms difference per step comes from (STADE 2.34 ms against JAX 1.15 ms in TR2):
+
+| Part | Estimate (ms) |
+|---|---|
+| Output layer kernel (JAX: inside the gemm calls) | 0.3 |
+| Tile kernels of the first layer and small kernels | 0.3 |
+| Seed kernels | 0.1 |
+| Reset of the adjoint arrays, Adam and batch draw (JAX fuses them into the step) | 0.2 |
+| Rest (launch gaps, other) | 0.3 |
+
+This split is an estimate. The measured difference is 1.19 ms. I did not measure the last row.
+
+Three changes follow from the profile. None of them needs a new idea:
+1. The first layer has 8192 x 128 x 18 = 1.9e7 products. This is under the default cuBLAS work threshold (6.7e7), so STADE uses its tile kernels. A lower threshold (`cublas = 4_000_000` in `stade_cuda_file`) sends them to cuBLAS. This needs no change in `STADE.jl`. It needs a measurement of the training step.
+2. The reset of the adjoint arrays (0.17 ms) fills 6 scratch arrays. The adjoint kernels set the scratch adjoint arrays to zero when they read them (`h3b[idx] = 0.0`), so the caller can keep them at zero and fill only the gradient arrays. This needs a check that the gradients stay the same over several calls.
+3. The output layer needs the narrow-product route (see "Test of a split output layer").
+
 ## Limits
 
 - The tests of the gradient do not train a model. The training run (TR1) is small: one toy data set. TR2 adds 3 seeds and a comparison with JAX.
@@ -406,4 +439,4 @@ PF37 profiles the adjoint at this size (V100, batch 8192, width 128, device time
 1. Remove the system cuBLAS path from `cluster_env.sh` on the login node (see PF21).
 2. Done in v0.10.5 (seed rule) and v0.10.7 (tile loop). Next: a cuBLAS-only route for a narrow product (see "What is left", item 2). The split of the loop was tested and does not help.
 3. Done in JX1, JX2 and JX3 (see "Comparison with JAX").
-4. Done in TR1 and TR2 (see "Training in STADE and in JAX"). Next: profile the kernels of JAX at the same size (jax.profiler) to see which parts it fuses, and speed up the output layer and the reset of the adjoint arrays in STADE.
+4. Done in TR1 and TR2 (see "Training in STADE and in JAX"). Profile of JAX done (PJ1). Next: test the three changes of the PJ1 section in the training step (lower cuBLAS threshold, a smaller reset of the adjoint arrays, the narrow-product route).
