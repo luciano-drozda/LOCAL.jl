@@ -51,6 +51,7 @@ The option `--clean-ld` of `benchmarks/stade_vs_jax/cluster/build_job.py` and th
 | `results/ROME3.json` | The 11 failed tasks with the old STADE.jl. All 11 fail the same way. |
 | `results/FMP1.json`, `results/FMP3.json` | V100 corpus parity of `fm_loss` and `transformer` (FMP1) and of `fm_loss` at larger sizes (FMP3). |
 | `results/ZT2.json` | Zero-trip run with the named coverage gap. |
+| `results/TR3.json`, `results/TR4.json` | Four variants of the STADE training step (lean reset, lower cuBLAS threshold) against the baseline and JAX, V100. TR4 (rotating blocks): lean reset 2.284 ms against 2.380 ms (-4 %), lower threshold 2.368 ms (no gain), JAX 1.163 ms. The gradients agree to 4e-15. |
 | `results/PJ1.json` | Profile of the JAX gradient and the JAX training step at batch 8192, width 128 (V100): cuBLAS 0.90 ms as in STADE, other kernels 0.31 ms (STADE 1.07 ms). |
 | `results/TR2.json`, `results/PF37.json` | Training of STADE and JAX on the same task (3 seeds each, V100): the same sample quality (97.4 to 97.9 % within 0.3 of a mode), 2.34 ms per step in STADE against 1.15 ms in JAX. PF37 profiles the adjoint at batch 8192 (1.99 ms). |
 | `results/TR1.json` | Training of the flow-matching model on 8 Gaussians (10000 steps, V100): the samples reach 97.8 % within 0.3 of a mode (data 98.8 %, untrained 5.1 %). |

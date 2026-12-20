@@ -423,6 +423,35 @@ Three changes follow from the profile. None of them needs a new idea:
 2. The reset of the adjoint arrays (0.17 ms) fills 6 scratch arrays. The adjoint kernels set the scratch adjoint arrays to zero when they read them (`h3b[idx] = 0.0`), so the caller can keep them at zero and fill only the gradient arrays. This needs a check that the gradients stay the same over several calls.
 3. The output layer needs the narrow-product route (see "Test of a split output layer").
 
+### Test of the first two changes (TR3, TR4)
+
+`make_train_variants_job.jl` builds two jobs. Both compare four variants of the STADE training step (V100, batch 8192, width 128, seed 7). The generated code of the adjoint is the same in all variants. JAX runs in the same job as a reference.
+
+| Variant | Reset of the adjoint arrays | cuBLAS work threshold |
+|---|---|---|
+| V0 | full (as in TR2) | 6.7e7 (default) |
+| V1 | lean: only the gradient arrays, the loss, its seed and the adjoint of the input features | 6.7e7 |
+| V2 | full | 4e6 (`cublas = 4_000_000`) |
+| V3 | lean | 4e6 |
+
+- **Gradients (TR3):** three consecutive adjoint calls on one fixed batch give the same gradients in V0, V1 and V2. The largest relative difference is 2.6e-15 (TR3) and 3.9e-15 (TR4). The lean reset starts each call from the state of the call before. So the adjoint kernels do set the scratch adjoint arrays back to zero, as the PJ1 section says.
+- **Training (TR3):** the four variants of 10000 steps give the same loss curve and the same samples (97.6 % within 0.3 of a mode, mean distance 0.1260).
+- **Time of the first run (TR3):** the single run of each variant gave 2.35, 2.19, 2.26 and 2.29 ms per step. The adjoint kernel of V0 and V1 is the same code, but the parts gave 2.15 and 1.90 ms. So one run per variant is not enough. The first variant in the job is slower.
+- **Time with rotating blocks (TR4):** the job times blocks of 500 steps, 10 rounds, and each variant takes each position. The blocks of one variant differ by 1 % or less.
+
+| Variant | Median time per step (ms) | Against V0 |
+|---|---|---|
+| V0 (baseline) | 2.380 | |
+| V1 (lean reset) | 2.284 | -4.0 % |
+| V2 (cuBLAS threshold 4e6) | 2.368 | -0.5 % |
+| V3 (both) | 2.301 | -3.3 % |
+| JAX (the same job, 10000 steps) | 1.163 | |
+
+- **Lean reset:** the gain is 0.10 ms per step. This is the 0.1 ms that the PJ1 section expected. The caller does the change. It does not need a change in `STADE.jl`.
+- **Lower threshold:** no gain (0.01 ms). The first layer products (N = 18) are no faster in cuBLAS than in the tile kernels. A lower default is not justified by this test.
+- **V3 against V1:** V3 is 0.017 ms slower. The threshold change does not add to the lean reset.
+- **Ratio to JAX:** the best variant (V1) takes 1.96 times the JAX step (1.97 in the first version of this measure). Most of the gap is in the adjoint (about 1.9 ms against 1.17 ms for JAX). The output layer kernel (0.35 ms) is the largest part that is left (change 3 of the PJ1 section).
+
 ## Limits
 
 - The tests of the gradient do not train a model. The training run (TR1) is small: one toy data set. TR2 adds 3 seeds and a comparison with JAX.
@@ -439,4 +468,4 @@ Three changes follow from the profile. None of them needs a new idea:
 1. Remove the system cuBLAS path from `cluster_env.sh` on the login node (see PF21).
 2. Done in v0.10.5 (seed rule) and v0.10.7 (tile loop). Next: a cuBLAS-only route for a narrow product (see "What is left", item 2). The split of the loop was tested and does not help.
 3. Done in JX1, JX2 and JX3 (see "Comparison with JAX").
-4. Done in TR1 and TR2 (see "Training in STADE and in JAX"). Profile of JAX done (PJ1). Next: test the three changes of the PJ1 section in the training step (lower cuBLAS threshold, a smaller reset of the adjoint arrays, the narrow-product route).
+4. Done in TR1 and TR2 (see "Training in STADE and in JAX"). Profile of JAX done (PJ1). Changes 1 and 2 of the PJ1 section tested (TR3, TR4): the lean reset gives 4 %, the lower threshold gives nothing. Next: the narrow-product route for the output layer (change 3).
