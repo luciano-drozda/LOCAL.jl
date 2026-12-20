@@ -1,16 +1,51 @@
 # STADE and a flow-matching model: differentiation and GPU port
 
-Date: 2026-12-10 (training run added 2026-12-20). The first tests check that STADE can differentiate the flow-matching loss and run it on a GPU. One later test trains a model on a toy data set (see "Training on a toy data set (TR1)").
+Date: 2026-12-10. Last update: 2026-12-20 (v0.10.16). The first tests check that STADE can differentiate the flow-matching loss and run it on a GPU. One later test trains a model on a toy data set (see "Training on a toy data set (TR1)").
 
 ## Question
 
-Can STADE differentiate a small flow-matching model and port it to the GPU?
+Can STADE differentiate a small flow-matching model, port it to the GPU, and train it? How fast is it against JAX?
 
-## Answer
+## Summary (STADE v0.10.15, V100)
 
-Yes. The gradient is correct on the CPU and on the V100.
-The GPU adjoint is correct at a large size too.
-The GPU adjoint was slow, compared with the GPU loss (see "Timing" and "Profile"). STADE v0.10.0 fixes the cause. The adjoint now takes 12.9 ms, about 6.6 times the loss (see "Fix in v0.10.0"). The profile of the rest is in "Remaining gap".
+Yes. STADE differentiates the model, runs it on the GPU, and trains it. The training step is 2 times slower than JAX. The forward pass is faster than JAX.
+
+### Results
+
+| Question | Answer | Where |
+|---|---|---|
+| Is the gradient correct? | Yes. The loss agrees with an independent matrix reference to 1.7e-16. The adjoint agrees with central differences to 5.9e-9 and with JAX to 4e-15 (relative). | `check_fm.jl`, JX2 to JX4 |
+| Does the GPU code give the CPU result? | Yes, up to 1.8e-14 at batch 65536 and width 128. | PF1 to PF6 |
+| Was the adjoint slow? | Yes, at first. It took 85.9 ms, 44 times the loss. Three changes in STADE took it to 9.0 ms at batch 65536 (v0.10.0, v0.10.5, v0.10.7). | PF6, PF23, PF34 |
+| Forward pass against JAX | STADE is faster at all 5 sizes tested. The ratio of times is 0.48 to 0.83. At the training size it is 0.61. | JX2, JX4 |
+| Gradient against JAX | STADE needs 1.17 to 1.52 times the JAX time for the gradient of all inputs. It needs 1.40 at batch 65536 and width 128 (9.0 ms against 6.4 ms). At the training size (batch 8192) it needs 1.70 for all inputs and 1.81 for the weights only. | JX2, JX3, JX4 |
+| Does it train? | Yes. A model learns 8 Gaussians on a ring. 97.6 to 97.9 % of the samples fall within 0.3 of a mode. JAX gives 97.4 to 97.6 %. The data gives 98.8 %. | TR1, TR2 |
+| Training step against JAX | 2.28 ms in STADE (lean reset) against 1.16 ms in JAX. The ratio is 1.96. | TR2, TR4 |
+| Where is the gap? | In the backward pass outside cuBLAS. Both frameworks spend 0.9 ms in cuBLAS. The other kernels take 1.07 ms in STADE and 0.31 ms in JAX (batch 8192). | PF37, PJ1 |
+
+### What changed STADE
+
+- **v0.10.0:** the route gate counts the split of the sum for every contraction group, and the seed kernel has a block-private variant. The adjoint fell from 85.9 ms to 12.9 ms.
+- **v0.10.5:** a straight-line array in a private seed kernel needs 2 block threads per element (it was 4). The adjoint fell from 13.2 ms to 10.7 ms.
+- **v0.10.7:** the private seed kernel loops over tiles, and the launch has a cap of 5120 blocks. The adjoint fell to 9.0 ms. The other kit kernels stay within 1.5 %.
+- **Training code (no change in STADE):** the caller resets only the gradient arrays. This saves 4 % of the training step (TR4).
+
+### Tried without gain
+
+- A split of the output layer loop (PF35, PF36). The adjoint was 2.6 to 7 % slower. The cause is the contraction gate: a product needs every side to be 16 wide or more, and the output layer is 2 wide.
+- Register accumulation in the seed kernels (PS1 to PS3). A hand copy was faster. The real adjoint did not change.
+- A lower cuBLAS work threshold (TR3, TR4). No gain at the training size.
+
+### Open
+
+- **Output layer kernel:** 0.35 ms of the 2.0 ms adjoint at batch 8192. A cuBLAS-only route for a product with a narrow side (2 to 15) could save about 0.3 ms. This is an estimate. It would change the training step from 1.96 to about 1.7 times the JAX step. It was not built.
+- **First-layer tile kernels and small kernels:** 0.34 ms in STADE against about 0.04 ms in JAX. No cheap fix is known.
+- **Cluster:** remove the system cuBLAS entries from `LD_LIBRARY_PATH` in `cluster_env.sh` (PF21). Until then, the jobs use `wrap_clean_ld.py`.
+- **Scope:** one small 2D model, one GPU model (V100), one toy data set. The gap to JAX falls when the batch grows (1.40 at 65536, 1.39 at 262144).
+
+### How to reproduce
+
+Each job has a builder in this folder. The builder writes the job file. The result goes to `../contraction_gate/results/`. See "Files" for the list. Wrap each job with `../contraction_gate/wrap_clean_ld.py` before the submission until the cluster fix is done.
 
 ## What the model does
 
@@ -39,6 +74,15 @@ The GPU adjoint was slow, compared with the GPU loss (see "Timing" and "Profile"
 | `fm_jax.py` | The flow-matching loss in JAX (float64) and the timer of its gradient (JX1). |
 | `make_jax_job.jl` | Builds the V100 job that times STADE and JAX on the same inputs and compares the gradients (JX1). |
 | `make_cap_job.jl` | Builds the V100 job that times the adjoint under several caps of the blocks of the private seed launch (PF33). |
+| `fm_loss_split.jl` | The loss with the output layer in its own loop (test PF35, PF36). Needs one more scratch array, `vo`. |
+| `make_split_job.jl` | Builds the V100 job that compares the fused, the split and the split form with a lower cuBLAS threshold (PF36). |
+| `make_seed_job.jl` | Builds the V100 micro-benchmark of the seed kernel (PS1, PS2). |
+| `make_regacc_job.jl` | Builds the V100 job that patches the seed kernels for register accumulation (PS3). |
+| `make_train_job.jl` | Builds the V100 training job on 8 Gaussians (TR1). |
+| `fm_jax_train.py` | The same training in JAX (float64). |
+| `make_train_compare_job.jl` | Builds the V100 job that trains STADE and JAX, 3 seeds each (TR2). |
+| `make_train_variants_job.jl` | Builds the V100 jobs that compare four variants of the STADE training step with JAX (TR3, and TR4 with the fifth argument `timing`). |
+| `fm_jax_profile.py`, `make_jax_profile_job.jl` | Profile of the JAX gradient and the JAX training step (PJ1). |
 | `results/PF*.json` | V100 results (one JSON line per job). |
 | `../contraction_gate/` | Scripts and results of the route-gate fix (PF20 to PF26). |
 
@@ -470,8 +514,8 @@ JX4 is the job of JX2 with one case, the size of the training run (batch 8192, w
 
 ## Limits
 
-- The tests of the gradient do not train a model. The training run (TR1) is small: one toy data set. TR2 adds 3 seeds and a comparison with JAX.
-- The comparison with JAX covers the loss and its gradient on one GPU (see "Comparison with JAX"). It does not cover a training step. The time per step of TR1 (5.0 ms) included the compile. TR2 gives the time per step and compares it with JAX.
+- The tests of the gradient do not train a model. The training runs (TR1, TR2) use one toy data set and 3 seeds.
+- The comparison with JAX covers the loss, its gradient and one training step on one GPU. The time per step of TR1 (5.0 ms) included the compile. Use the times of TR2 and TR4.
 - The network is a small 2D toy MLP.
 - Only first derivatives were tested. Likelihood by an ODE adjoint is not tested.
 - The fix is measured on the V100 only. The tile counts and the 240-block target are V100 values.
