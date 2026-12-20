@@ -338,7 +338,7 @@ TR1 trains the flow-matching model with generated CUDA code only. `make_train_jo
 
 - **Data:** 8 Gaussians on a ring (radius 2, standard deviation 0.1). The device creates a new batch in each step with the random number generator of CUDA.jl. The noise and the times come from the same generator.
 - **Model:** the network of `fm_loss.jl` (3 hidden layers of width 128, 8 time frequencies).
-- **Step:** the adjoint of `fm_loss.jl` (batch 8192) gives the gradient. `adam_step.jl` updates the 8 parameter arrays. The learning rate falls from 2e-3 to 1e-4 in a linear way. There are 10000 steps and they take 50 s (5.0 ms per step).
+- **Step:** the adjoint of `fm_loss.jl` (batch 8192) gives the gradient. `adam_step.jl` updates the 8 parameter arrays. The learning rate falls from 2e-3 to 1e-4 in a linear way. There are 10000 steps and they take 50 s (this time includes the compile of the kernels).
 - **Sampling:** `fm_sample_step.jl` makes 100 Euler steps from noise. The sample is 16384 points.
 
 | Samples from | Within 0.3 of a mode | Mean distance to the nearest mode | Smallest and largest share of a mode |
@@ -350,13 +350,50 @@ TR1 trains the flow-matching model with generated CUDA code only. `make_train_jo
 - The loss on a fixed batch falls from 3.04 to 1.82. The loss does not go to zero, because the flow-matching loss has a lower bound above zero.
 - The trained network puts nearly all samples at a mode and covers all 8 modes in equal shares (1/8 is 0.125). The untrained network does not.
 - The loss curve is flat after step 500 (1.76 to 1.87 for each batch). The noise comes from the batch.
-- This shows that the gradient of STADE, the Adam kernel and the sampler work together on the GPU. It does not show that the model is better than a model that JAX trains.
-- Time per step: the adjoint takes about 1.2 ms of the 5.0 ms (estimated from PF-type runs at this size). The rest is the creation of the batch, the reset of the adjoint arrays and 8 Adam launches. This part is not tuned.
+- This shows that the gradient of STADE, the Adam kernel and the sampler work together on the GPU. TR2 below compares the result with a model that JAX trains.
+- Time per step: the 5.0 ms per step of TR1 included the compile of the generated kernels (the clock started before the first step). TR2 measures the time after a warm-up. Use the times of TR2.
+
+## Training in STADE and in JAX (TR2, PF37)
+
+TR2 trains the same task in JAX 0.12.0 (float64) and in STADE (v0.10.10 code, generated CUDA) in one V100 job. `make_train_compare_job.jl` builds the job. `fm_jax_train.py` is the JAX program.
+
+- **Same:** the model (3 hidden layers of width 128, 8 time frequencies), the data (8 Gaussians on a ring), the batch (8192), the 10000 steps, the Adam formulas, the learning-rate schedule, the sampler (100 Euler steps, 16384 points) and the metrics.
+- **Not the same:** each framework uses its own random numbers, so the initial weights and the batches differ. The runs are not step for step the same. Three seeds (7, 8, 9) run in each framework.
+- **JAX step:** one `jax.jit` function draws the batch, computes the gradient of the weights and does the Adam update.
+- **STADE step:** the batch draw (7 small device operations), the reset of the adjoint arrays, the adjoint kernel and 8 Adam launches. All are separate launches.
+- **Clock:** it starts after a warm-up step (compile) and stops after a device synchronization.
+
+| | JAX | STADE |
+|---|---|---|
+| Samples within 0.3 of a mode (3 seeds) | 97.4 %, 97.6 %, 97.6 % | 97.6 %, 97.8 %, 97.9 % |
+| Data (reference) | 98.8 % | 98.8 % |
+| Mean distance to the nearest mode (data 0.126) | 0.125 to 0.126 | 0.124 to 0.126 |
+| Smallest and largest share of a mode (1/8 is 0.125) | 0.115 and 0.130 | 0.121 and 0.132 |
+| Loss at step 500 and at step 10000 (seed 7) | 1.78 and 1.84 | 1.78 and 1.81 |
+| Time per step | 1.15 ms (1.11 to 1.18) | 2.34 ms (2.29 to 2.37) |
+
+- **Quality:** the two frameworks give the same quality. The differences between them are smaller than the differences between seeds.
+- **Time:** the STADE step takes 2.0 times the time of the JAX step.
+
+Parts of the STADE step (seed 7, median of 30 calls, in ms): adjoint 1.99, reset of the adjoint arrays 0.17, Adam 0.05, batch draw 0.06. The sum is 2.27 and the measured step is 2.34. The adjoint takes 85 % of the step. JAX needs 1.17 ms for the gradient alone, so its batch draw and its Adam update cost almost nothing inside the fused function. The STADE overhead outside the adjoint is 0.28 ms. The rest of the gap is the adjoint (1.99 against about 1.17 ms).
+
+PF37 profiles the adjoint at this size (V100, batch 8192, width 128, device time per call in ms). The total is 1.99 ms in 45 launches, and the loss alone takes 0.27 ms. The profile gives:
+
+| Part | Time |
+|---|---|
+| cuBLAS gemm kernels | 0.92 |
+| Output layer kernel (`fm_loss_b_6_p`) | 0.35 |
+| 3 seed kernels (`_a_p`) | 0.38 |
+| Tile kernels of the first layer and small kernels | 0.34 |
+
+- The adjoint is 7.3 times the loss at this size (4.8 at batch 65536).
+- The output layer kernel is 18 % of the adjoint. It is 2 outputs wide, so it does not use cuBLAS (see "Test of a split output layer"). The loss needs 0.03 to 0.05 ms for the same layer.
+- JAX takes 1.17 ms for the gradient. The cuBLAS kernels alone take 0.92 ms in STADE. So the part of STADE that is not cuBLAS (1.07 ms) is about 3 times the equivalent part of JAX, if JAX uses the same gemm time. I did not measure the kernels of JAX.
 
 ## Limits
 
-- The tests of the gradient do not train a model. The training run (TR1) is small: one toy data set, one seed, one run, no comparison with a model trained in JAX.
-- The comparison with JAX covers the loss and its gradient on one GPU (see "Comparison with JAX"). It does not cover a training step. The time per step of TR1 (5.0 ms) is not tuned and is not compared with JAX.
+- The tests of the gradient do not train a model. The training run (TR1) is small: one toy data set. TR2 adds 3 seeds and a comparison with JAX.
+- The comparison with JAX covers the loss and its gradient on one GPU (see "Comparison with JAX"). It does not cover a training step. The time per step of TR1 (5.0 ms) included the compile. TR2 gives the time per step and compares it with JAX.
 - The network is a small 2D toy MLP.
 - Only first derivatives were tested. Likelihood by an ODE adjoint is not tested.
 - The fix is measured on the V100 only. The tile counts and the 240-block target are V100 values.
@@ -369,4 +406,4 @@ TR1 trains the flow-matching model with generated CUDA code only. `make_train_jo
 1. Remove the system cuBLAS path from `cluster_env.sh` on the login node (see PF21).
 2. Done in v0.10.5 (seed rule) and v0.10.7 (tile loop). Next: a cuBLAS-only route for a narrow product (see "What is left", item 2). The split of the loop was tested and does not help.
 3. Done in JX1, JX2 and JX3 (see "Comparison with JAX").
-4. Done in TR1 (see "Training on a toy data set (TR1)"). Next: train the same model in JAX with the same data and compare the sample metrics and the time per step.
+4. Done in TR1 and TR2 (see "Training in STADE and in JAX"). Next: profile the kernels of JAX at the same size (jax.profiler) to see which parts it fuses, and speed up the output layer and the reset of the adjoint arrays in STADE.

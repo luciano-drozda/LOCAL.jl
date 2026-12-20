@@ -51,6 +51,7 @@ The option `--clean-ld` of `benchmarks/stade_vs_jax/cluster/build_job.py` and th
 | `results/ROME3.json` | The 11 failed tasks with the old STADE.jl. All 11 fail the same way. |
 | `results/FMP1.json`, `results/FMP3.json` | V100 corpus parity of `fm_loss` and `transformer` (FMP1) and of `fm_loss` at larger sizes (FMP3). |
 | `results/ZT2.json` | Zero-trip run with the named coverage gap. |
+| `results/TR2.json`, `results/PF37.json` | Training of STADE and JAX on the same task (3 seeds each, V100): the same sample quality (97.4 to 97.9 % within 0.3 of a mode), 2.34 ms per step in STADE against 1.15 ms in JAX. PF37 profiles the adjoint at batch 8192 (1.99 ms). |
 | `results/TR1.json` | Training of the flow-matching model on 8 Gaussians (10000 steps, V100): the samples reach 97.8 % within 0.3 of a mode (data 98.8 %, untrained 5.1 %). |
 | `results/PS1.json`, `results/PS2.json`, `results/PS3.json` | Seed kernel of a hidden layer: hand copies with and without the atomic add and with register accumulation (PS1, PS2), and the register accumulation in the real adjoint (PS3, no gain). |
 | `results/PF35.json`, `results/PF36.json` | Three forms of the `fm_loss` output layer on the V100 (fused, split, split with a lower cuBLAS threshold). The split is 2.6 to 7 % slower. |
