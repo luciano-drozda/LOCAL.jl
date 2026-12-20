@@ -452,6 +452,22 @@ Three changes follow from the profile. None of them needs a new idea:
 - **V3 against V1:** V3 is 0.017 ms slower. The threshold change does not add to the lean reset.
 - **Ratio to JAX:** the best variant (V1) takes 1.96 times the JAX step (1.97 in the first version of this measure). Most of the gap is in the adjoint (about 1.9 ms against 1.17 ms for JAX). The output layer kernel (0.35 ms) is the largest part that is left (change 3 of the PJ1 section).
 
+### Forward pass and backward pass at the training size (JX4)
+
+JX4 is the job of JX2 with one case, the size of the training run (batch 8192, width 128, 8 frequencies). It runs STADE v0.10.14 and JAX 0.12.0 on the V100. Times are medians in ms.
+
+| | STADE | JAX | STADE / JAX |
+|---|---|---|---|
+| Forward pass (loss only) | 0.284 | 0.468 | 0.61 |
+| Gradient of all 12 inputs | 2.049 | 1.208 | 1.70 |
+| Gradient of the 8 weights | 2.049 (the adjoint gives all 12) | 1.130 | 1.81 |
+| Gradient divided by the forward pass | 7.2 | 2.6 (all 12) | |
+
+- The forward pass of STADE is 1.65 times faster than the forward pass of JAX. The gradients agree to 3.6e-15.
+- The backward pass is the whole gap. If the forward pass is taken out, STADE needs about 1.77 ms and JAX about 0.66 ms (2.7 times). This is a rough split: the forward pass inside the gradient of JAX is not the same kernel as its stand-alone forward pass.
+- Both frameworks spend 0.9 ms in cuBLAS in the gradient (PF37, PJ1). The difference is in the other kernels (1.07 ms against 0.31 ms).
+- The ratio falls when the batch grows (JX2 and JX3: 1.40 at batch 65536 and width 128, 1.39 at batch 262144). The gap at the training size is mostly a cost that does not grow with the batch.
+
 ## Limits
 
 - The tests of the gradient do not train a model. The training run (TR1) is small: one toy data set. TR2 adds 3 seeds and a comparison with JAX.
