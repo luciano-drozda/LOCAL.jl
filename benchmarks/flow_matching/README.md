@@ -231,11 +231,27 @@ The cap changes the launch of 7 kit kernels (the generated text of `conv3x3`, `c
 KT2 timed `mpnn_gather` at 1e6 with other caps: no cap 27.09 ms, cap 5120 27.41 ms (+1.2 %), cap 2560 27.49 ms (+1.5 %), cap 1280 28.17 ms (+4.0 %). This is why the default is the high cap of 5120. `mpnn_gather` loses about 1 % and `fm_loss` gains 8 %.
 FMP5 ran the GPU parity of `fm_loss` (adjoint and HVP, CUDA and JACC, `n_h` = 93) with `STADE_PRIVATE_BLOCKS=2` set in the job. All 4 checks passed with the same errors as FMP4. The job does not show that the cap was active in the generated code. PF33 shows it (the generated text differs and the gradients agree at nb=65536 with 6 caps). The CPU shim runs the loop with 3 and 2 blocks over 13 and 113 tiles (`validate_seed_private.jl`).
 
+### Profile after v0.10.7 (PF34)
+
+PF34 repeats PF30 with STADE v0.10.7 (V100, nb=65536, n_h=128, device time per call). The adjoint takes 9.28 ms (13.08 ms in PF30) and the loss takes 1.95 ms. The ratio is 4.8 (6.7 in PF30).
+
+| Part of the adjoint | PF30 (v0.10.3) | PF34 (v0.10.7) |
+|---|---|---|
+| 3 bias-gradient seed kernels (`fm_loss_b_7_a`, `_8_a`, `_9_a`) | 5.30 ms | 1.91 ms (0.77, 0.57, 0.57) |
+| cuBLAS gemm kernels (5 types, 12 calls per run) | 4.61 ms | 4.60 ms |
+| Output layer kernel (`fm_loss_b_6_p`) | 2.19 ms | 1.79 ms |
+| All other kernels | 0.98 ms | 0.99 ms |
+
+- The seed kernels dropped by 3.4 ms. They are now the private kernels (`_a_p`) with 5120 blocks of 256 threads. Each seed kernel reads 67 MB, which takes about 0.08 ms at the bandwidth of the V100 (900 GB/s). They are still 7 to 10 times above that bound. The first seed kernel takes 0.77 ms against 0.57 ms for the others, and the cause is not known.
+- The gemm calls take half of the adjoint (4.6 ms). They are the same calls as before and STADE cannot change them. The loss takes 1.02 ms in the 3 forward calls.
+- The output layer kernel is the largest part that STADE can still change (1.79 ms against 0.36 ms in the loss). In the source, the loss `r * r` and the `k` loop are in one fused loop over `(i, c)`. Its adjoint has 128 shared atomic adds in the `k` loop of each thread. The hidden layers are separate loops, and their adjoint calls cuBLAS. A source with the output layer in two loops (first `v[idx]`, in an extra array of 2 * nb elements, then the loss) would have the same form as a hidden layer. The weight gradient `w4b` (2 x 128, sum over 65536 rows) would then become one cuBLAS call. Hidden-layer calls of this size take 0.26 ms. The estimated gain is 1.4 ms (15 % of the adjoint). This is an estimate and not a measurement.
+
 ### What is left
 
-1. Done in v0.10.7 (7.7 % gain). The time of each seed kernel after the change is not measured (a profile like PF30 would show it).
-2. The output layer kernel (2.2 ms against 0.36 ms for the loss) has 128 threads that add to the same shared slot in each step of its `k` loop. This is the weight gradient of a 2 x 128 matrix. It is a contraction with a long sum (65536), and the contraction route does not take it.
-3. The test above did not run the other kernels of the kit with a relaxed rule. A change of the default needs the timing of `mpnn_gather` first. The private seed kernel keeps `mpnn_gather` as fast as before (PF22), and a new rule must keep this.
+1. Done in v0.10.7 (PF33). The seed kernels now take 1.91 ms together (PF34).
+2. The output layer kernel (1.79 ms against 0.36 ms in the loss). Split its loop in the source of `fm_loss.jl` (see PF34 above) and check that the adjoint calls cuBLAS for `w4b`. The estimated gain is 1.4 ms. This changes the kernel and its argument list (one more array), and needs a new JAX comparison.
+3. Done: the cap of v0.10.7 was timed on the other kit kernels (KT1, KT2). `mpnn_gather` at 1e6 loses 1.2 %.
+4. The first seed kernel (0.77 ms) is slower than the other two (0.57 ms) and the cause is not known.
 
 ## Comparison with JAX (JX1)
 
@@ -257,8 +273,26 @@ JAX gives two gradients. `grad all` has the 12 inputs of the STADE adjoint (the 
 
 Limits of this comparison:
 - JAX uses the XLA fusion of the whole graph. The two timers include the launch time of the host. The inputs of STADE are copied back before each call, and this can change the cache state (the same limit as in `../stade_vs_jax/PROCEDURE.md`).
-- One V100, one run of the job. The spread between the 25 % and 75 % quantiles of the STADE adjoint is below 1 % of the median. The spread between runs of the job is not measured (the medians of PF31 and PF32 differ by 6 % for the same code).
+- One V100, one run of the job. The spread between the 25 % and 75 % quantiles of the STADE adjoint is below 1 % of the median. The spread between two jobs that run in sequence is 0.3 % or less (JX2 and JX3). Jobs at different times differ by up to 5.5 % (JAX at the kit size, JX1 against JX2).
 - n_f is 8 in all cases. The inputs are random values. No model was trained.
+
+### Repeat on v0.10.7 (JX2, JX3)
+
+JX2 and JX3 run the same job as JX1 (same builder, same cases) with STADE v0.10.7 (the job records the version of `Project.toml`). The two jobs ran one after the other on the same V100 model. Times are medians in ms.
+
+| nb | n_h | STADE loss | JAX loss | STADE adjoint (JX2, JX3) | JAX grad all (JX2, JX3) | Adjoint / JAX all | Adjoint / JAX weights |
+|---|---|---|---|---|---|---|---|
+| 8192 | 64 | 0.186 | 0.386, 0.384 | 0.999, 1.002 | 0.854, 0.860 | 1.17 | 1.29, 1.30 |
+| 65536 | 128 | 1.963 | 2.673, 2.650 | 8.997, 9.002 | 6.429, 6.419 | 1.40 | 1.49, 1.48 |
+| 262144 | 128 | 6.546, 6.550 | 9.047, 9.055 | 31.06, 31.12 | 22.39, 22.37 | 1.39 | 1.46 |
+| 65536 | 256 | 4.844, 4.843 | 5.804, 5.803 | 22.65, 22.64 | 14.86, 14.85 | 1.52, 1.53 | 1.58 |
+
+- The two repeats differ by 0.3 % or less for STADE and 0.2 % or less for JAX. This is the spread between two jobs that run in sequence.
+- JX1 against JX2: the STADE adjoint is 4.8 % faster at the kit size (9.451 to 8.997 ms), 8.4 % faster at nb=262144 (33.91 to 31.06 ms) and 4.6 % faster at n_h=256 (23.74 to 22.65 ms). It is 1.1 % slower at the smallest size (0.988 to 0.999 ms).
+- JAX itself is 5.5 % faster at the kit size in JX2 and JX3 than in JX1 (6.800 to 6.429 ms) and unchanged at the other sizes. So the ratio to JAX at the kit size stays at 1.40 (1.39 in JX1). The spread between jobs that run at different times is up to 5.5 %, and the table of JX1 has this margin.
+- The ratios to JAX at the other sizes fell: 1.52 to 1.39 at nb=262144 and 1.59 to 1.52 at n_h=256.
+- The loss of STADE is faster than the loss of JAX at all 4 sizes (0.48, 0.73, 0.72 and 0.83 of the JAX time). The adjoint divided by the loss is 4.6 to 5.4 for STADE and 2.2 to 2.6 for JAX.
+- The gradients agree with JAX: the largest relative difference at the first size is 1.9e-15 (JX2) and 2.1e-15 (JX3).
 
 ## Limits
 
@@ -274,6 +308,6 @@ Limits of this comparison:
 ## Next steps (open)
 
 1. Remove the system cuBLAS path from `cluster_env.sh` on the login node (see PF21).
-2. Relax the seed rule or add a block that loops over tiles (see "Remaining gap"). Time `mpnn_gather` and the other kernels of the kit before a change of the default. Then speed up the output layer (2.2 ms).
-3. Done in JX1 (see "Comparison with JAX"). Next: repeat JX1 once to measure the spread between runs.
+2. Done in v0.10.5 (seed rule) and v0.10.7 (tile loop). Next: split the output layer loop of `fm_loss.jl` (see "What is left", item 2).
+3. Done in JX1, JX2 and JX3 (see "Comparison with JAX").
 4. Train the model on a toy data set.

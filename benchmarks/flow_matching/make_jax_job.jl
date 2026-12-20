@@ -1,4 +1,4 @@
-# make_jax_job.jl: build a V100 job that times the gradient of the flow-matching loss in STADE (CUDA adjoint, v0.10.5 or later) and in JAX (float64).
+# make_jax_job.jl: build a V100 job that times the gradient of the flow-matching loss in STADE (CUDA adjoint, v0.10.5 or later; the job records the version of Project.toml) and in JAX (float64).
 # JAX runs first, in a subprocess of the virtualenv $WORK/stade_fw_venv (the one of ../stade_vs_jax/cluster/setup_jax_venv.sh), so that Julia holds no device memory yet.
 # Both frameworks use the same timer: host clock around one call and a device synchronization, 5 warm-up calls, 30 timed calls, median.
 # STADE resets its gradient buffers before each call, outside the timer. JAX needs no reset.
@@ -17,10 +17,11 @@ adj = joinpath(tmp, "fm_loss_b.jl"); STADE.stade_adjoint_file(here("fm_loss.jl")
 p = joinpath(tmp, "fm_loss_b_cuda.jl"); STADE.stade_cuda_file(adj, p)
 cuda_text = read(p, String)
 py64 = base64encode(read(here("fm_jax.py"), String))
+stade_version = "v" * match(r"^version = \"([^\"]+)\""m, read(joinpath(@__DIR__, "..", "..", "Project.toml"), String)).captures[1]
 casestr = join(["\"" * c * "\"" for c in cases], ", ")
 script = "module GB\n" * cuda_text * "\nend\n" * """
 using CUDA, JSON3, Random, Statistics, Base64
-res = Dict{String,Any}("stade_version" => "v0.10.5", "cases" => [])
+res = Dict{String,Any}("stade_version" => "$stade_version", "cases" => [])
 function parsecase(s); v = parse.(Int, split(s, ":")); return (nb = v[1], n_h = v[2], n_f = v[3]); end
 function draw(c, seed)
     Random.seed!(seed)
