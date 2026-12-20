@@ -51,6 +51,7 @@ The option `--clean-ld` of `benchmarks/stade_vs_jax/cluster/build_job.py` and th
 | `results/ROME3.json` | The 11 failed tasks with the old STADE.jl. All 11 fail the same way. |
 | `results/FMP1.json`, `results/FMP3.json` | V100 corpus parity of `fm_loss` and `transformer` (FMP1) and of `fm_loss` at larger sizes (FMP3). |
 | `results/ZT2.json` | Zero-trip run with the named coverage gap. |
+| `results/PS1.json`, `results/PS2.json`, `results/PS3.json` | Seed kernel of a hidden layer: hand copies with and without the atomic add and with register accumulation (PS1, PS2), and the register accumulation in the real adjoint (PS3, no gain). |
 | `results/PF35.json`, `results/PF36.json` | Three forms of the `fm_loss` output layer on the V100 (fused, split, split with a lower cuBLAS threshold). The split is 2.6 to 7 % slower. |
 | `results/JX2.json`, `results/JX3.json`, `results/PF34.json` | STADE v0.10.7 against JAX 0.12.0, run twice (spread 0.3 %), and the profile of the `fm_loss` adjoint (13.08 to 9.28 ms). |
 | `results/PF33.json`, `results/KT1.json`, `results/KT2.json`, `results/FMP5.json`, `results/ROME7.json` | v0.10.7 (block cap of the private seed launch): `fm_loss` adjoint at 6 caps, 5 kit kernels with and without the cap, `mpnn_gather` at 4 caps, GPU parity with a cap of 2 blocks, 19 CPU validators (all pass). |

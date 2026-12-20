@@ -242,7 +242,7 @@ PF34 repeats PF30 with STADE v0.10.7 (V100, nb=65536, n_h=128, device time per c
 | Output layer kernel (`fm_loss_b_6_p`) | 2.19 ms | 1.79 ms |
 | All other kernels | 0.98 ms | 0.99 ms |
 
-- The seed kernels dropped by 3.4 ms. They are now the private kernels (`_a_p`) with 5120 blocks of 256 threads. Each seed kernel reads 67 MB, which takes about 0.08 ms at the bandwidth of the V100 (900 GB/s). They are still 7 to 10 times above that bound. The first seed kernel takes 0.77 ms against 0.57 ms for the others, and the cause is not known.
+- The seed kernels dropped by 3.4 ms. They are now the private kernels (`_a_p`) with 5120 blocks of 256 threads. Each seed kernel moves 4 arrays of 67 MB (it reads the pre-activation sum and the adjoint, and it writes the product gradient and a zero). This is 0.34 ms at the measured bandwidth (PS1). The first version of this text said 0.08 ms. That count was wrong, because it counted one array. See the section on the seed kernel test below.
 - The gemm calls take half of the adjoint (4.6 ms). They are the same calls as before and STADE cannot change them. The loss takes 1.02 ms in the 3 forward calls.
 - The output layer kernel is the largest part that STADE can still change (1.79 ms against 0.36 ms in the loss). The weight gradient `w4b` (2 x 128, sum over 65536 rows) is a product with a long sum. The next section tests a split of the loop to send it to cuBLAS. The test did not give a gain.
 
@@ -266,12 +266,30 @@ The gradients of the three forms agree to 1.3e-15.
 - A gain needs a change in STADE: a cuBLAS-only route for a product with a narrow side (2 to 15). The tile twin must not run for such a product. The estimate stays at about 1.4 ms (15 % of the adjoint). This is an estimate and not a measurement.
 - Job to job, the fused adjoint differs by 4.6 % (9.44 and 9.03 ms). Compare only the forms inside one job.
 
+### Test of the seed kernel (PS1, PS2, PS3)
+
+PS1 and PS2 time hand copies of a seed kernel (`make_seed_job.jl`, V100, 8.4 million elements, 5120 blocks of 256 threads, median of 50 runs in ms). The variants are:
+
+| Variant | tanh layer | SiLU layer |
+|---|---|---|
+| A: as generated (one shared atomic add per element) | 0.69 | 0.67 |
+| B: A without the atomic add | 0.68 | 0.65 |
+| C: register accumulation | 0.70 | 0.35 |
+| D: the same loads and stores, no activation, no atomic add | 0.34 | 0.34 |
+| E: A with one element per thread (no block cap) | 0.94 | 0.87 |
+
+- The shared atomic add costs nothing (A and B are equal). The cost is the arithmetic of the activation and the index (the generated kernel does `div` and `mod` of 64-bit integers). The tanh in double precision adds 0.35 ms to the memory bound.
+- The SiLU copy with register accumulation (C) reaches the memory bound (0.35 ms). I do not know why B, which has less work, is not as fast as C. Registers and local memory are the same in A, B and C (46 registers). A second pass in the reverse order gives the same times, so the cause is not the order of the runs.
+- E confirms the block cap of v0.10.7: without it, the kernel is 35 % slower.
+
+PS3 patches the three generated seed kernels of the real adjoint with the register accumulation of C (`regacc_patch` in `make_regacc_job.jl`). The gradients agree to 1.1e-15. The adjoint does not change: 9.03 ms generated and 9.04 ms patched (median of 30 runs, the same job). The seed kernels take 0.56 ms (SiLU) and 0.74 ms (tanh) in both. The gain of the hand copy does not appear in the real kernel. So an engine change for the seed kernel has no gain to show, and I did not make one.
+
 ### What is left
 
 1. Done in v0.10.7 (PF33). The seed kernels now take 1.91 ms together (PF34).
 2. The output layer kernel (1.79 ms against 0.36 ms in the loss). The split of its loop alone does not help (PF35, PF36). The adjoint needs a cuBLAS-only route for a product with a side of 2 to 15. The route must also apply a lower work threshold to this product. This is a change in `cgen_contraction_emit` and in the cuBLAS plan. It needs sabotage tests and the corpus.
 3. Done: the cap of v0.10.7 was timed on the other kit kernels (KT1, KT2). `mpnn_gather` at 1e6 loses 1.2 %.
-4. The first seed kernel (0.77 ms) is slower than the other two (0.57 ms) and the cause is not known.
+4. The seed kernels (1.91 ms together) are at 1.6 to 2.2 times the memory bound (0.34 ms each). Register accumulation does not help (PS3). The tanh kernel is slower by the cost of the double precision tanh. The cause of the 0.77 ms of the first seed kernel against 0.57 ms is not known. It is the tanh layer, so the cost of tanh explains it.
 
 ## Comparison with JAX (JX1)
 
