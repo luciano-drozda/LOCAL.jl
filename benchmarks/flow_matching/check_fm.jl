@@ -3,7 +3,7 @@
 #   2. The STADE adjoint of fm_loss (GPU flags) against central differences of the REFERENCE loss, for every float input.
 #   3. fm_sample_step against the reference Euler step.
 #   4. adam_step against the Adam formulas.
-# Run: julia check_fm.jl [LOSS_KERNEL_FILE]    (an alternative loss kernel is for the sabotage test; the adjoint is then generated from it)
+# Run: julia check_fm.jl [LOSS_KERNEL_FILE]    (an alternative loss kernel is for the sabotage test or for fm_loss_split.jl; the adjoint is then generated from it)
 include(joinpath(@__DIR__, "..", "..", "src", "STADE.jl"))
 using Random
 Random.seed!(5)
@@ -33,11 +33,12 @@ chk(ok, label) = (global fail += ok ? 0 : 1; println(ok ? "ok   " : "FAIL ", lab
 
 # 1. loss value
 lossfile = length(ARGS) >= 1 ? ARGS[1] : joinpath(@__DIR__, "fm_loss.jl")
+hasvo = occursin(", vo, ", read(lossfile, String))   # fm_loss_split.jl has the scratch array vo for the network output
 mod = Module()
 Core.eval(mod, STADE.io_read_corpus_entry(lossfile))
 function runloss(P)
     loss = zeros(1); feat = zeros(nb * din); h1 = zeros(nb * W); h2 = zeros(nb * W); h3 = zeros(nb * W)
-    Base.invokelatest(mod.fm_loss, loss, P[:x0], P[:x1], P[:tt], P[:freq], P[:w1], P[:b1], P[:w2], P[:b2], P[:w3], P[:b3], P[:w4], P[:b4], P[:scale][1], feat, h1, h2, h3, W, nb, nf)
+    Base.invokelatest(mod.fm_loss, loss, P[:x0], P[:x1], P[:tt], P[:freq], P[:w1], P[:b1], P[:w2], P[:b2], P[:w3], P[:b3], P[:w4], P[:b4], P[:scale][1], feat, h1, h2, h3, (hasvo ? (zeros(2nb),) : ())..., W, nb, nf)
     return loss[1]
 end
 lk = runloss(P); lr = refloss(P)
@@ -49,7 +50,7 @@ STADE.stade_adjoint_file(lossfile, joinpath(dir, "adj.jl"); keep_push_pop = fals
 amod = Module()
 for e in STADE.io_read_function_exprs(joinpath(dir, "adj.jl")); Core.eval(amod, e); end
 name, args = STADE.parse_signature(STADE.io_read_function_exprs(joinpath(dir, "adj.jl"))[2].args[1])
-vals = Dict{Symbol,Any}(:loss => zeros(1), :lossb => [1.0], :feat => zeros(nb * din), :h1 => zeros(nb * W), :h2 => zeros(nb * W), :h3 => zeros(nb * W),
+vals = Dict{Symbol,Any}(:loss => zeros(1), :lossb => [1.0], :feat => zeros(nb * din), :h1 => zeros(nb * W), :h2 => zeros(nb * W), :h3 => zeros(nb * W), :vo => zeros(2nb), :vob => zeros(2nb),
                         :featb => zeros(nb * din), :h1b => zeros(nb * W), :h2b => zeros(nb * W), :h3b => zeros(nb * W), :n_h => W, :nb => nb, :n_f => nf, :scale => P[:scale][1], :scaleb => 0.0)
 for (k, v) in P; k == :scale && continue; vals[k] = copy(v); vals[Symbol(k, "b")] = zeros(length(v)); end
 ret = Base.invokelatest(getfield(amod, name), [vals[a] for a in args]...)

@@ -244,12 +244,32 @@ PF34 repeats PF30 with STADE v0.10.7 (V100, nb=65536, n_h=128, device time per c
 
 - The seed kernels dropped by 3.4 ms. They are now the private kernels (`_a_p`) with 5120 blocks of 256 threads. Each seed kernel reads 67 MB, which takes about 0.08 ms at the bandwidth of the V100 (900 GB/s). They are still 7 to 10 times above that bound. The first seed kernel takes 0.77 ms against 0.57 ms for the others, and the cause is not known.
 - The gemm calls take half of the adjoint (4.6 ms). They are the same calls as before and STADE cannot change them. The loss takes 1.02 ms in the 3 forward calls.
-- The output layer kernel is the largest part that STADE can still change (1.79 ms against 0.36 ms in the loss). In the source, the loss `r * r` and the `k` loop are in one fused loop over `(i, c)`. Its adjoint has 128 shared atomic adds in the `k` loop of each thread. The hidden layers are separate loops, and their adjoint calls cuBLAS. A source with the output layer in two loops (first `v[idx]`, in an extra array of 2 * nb elements, then the loss) would have the same form as a hidden layer. The weight gradient `w4b` (2 x 128, sum over 65536 rows) would then become one cuBLAS call. Hidden-layer calls of this size take 0.26 ms. The estimated gain is 1.4 ms (15 % of the adjoint). This is an estimate and not a measurement.
+- The output layer kernel is the largest part that STADE can still change (1.79 ms against 0.36 ms in the loss). The weight gradient `w4b` (2 x 128, sum over 65536 rows) is a product with a long sum. The next section tests a split of the loop to send it to cuBLAS. The test did not give a gain.
+
+### Test of a split output layer (PF35, PF36)
+
+`fm_loss_split.jl` has the same loss with the output layer in its own loop. The loop writes the network output to a new scratch array `vo` (length 2 * nb). A second loop adds the squared errors. The output layer then has the same form as a hidden layer. `check_fm.jl fm_loss_split.jl` passes all 16 checks (loss to 1.7e-16 against the reference, all gradients against central differences).
+
+PF36 (built by `make_split_job.jl`) times three forms in one V100 job, in the same session (V100, nb=65536, n_h=128, median of 30 runs in ms). The code of STADE is the same as in v0.10.7. PF35 is the first version of the job with two forms. It gives the same order.
+
+| Form | Adjoint (PF36) | Adjoint (PF35) | Loss (PF36) |
+|---|---|---|---|
+| fused (`fm_loss.jl`) | 9.03 | 9.44 | 1.89 |
+| split, default cuBLAS threshold | 9.68 | 9.69 | 1.91 |
+| split, cuBLAS threshold 4e6 | 9.47 | not run | 1.67 |
+
+The gradients of the three forms agree to 1.3e-15.
+
+- The split form is slower than the fused form (7 % in PF36 and 2.6 % in PF35). The split form has one more kernel (0.35 ms) and the kernel of the output layer adjoint (`fm_loss_b_8_p`) still takes 2.0 ms.
+- The cause is in the generated host code. The route of the contraction needs each side of the product to be 16 wide or more (`min(cmin, 16)` in `cgen_contraction_emit`). The output layer has 2 outputs, so the route does not start. The kernel with block-private atomic adds runs instead.
+- The default work threshold of cuBLAS (6.7e7) is a second reason. The output layer has 128 * 2 * 65536 = 1.7e7. With the threshold at 4e6 the forward product of the output layer goes to cuBLAS. The loss gets 12 % faster (1.89 to 1.67 ms). The adjoint still does not use cuBLAS for the output layer.
+- A gain needs a change in STADE: a cuBLAS-only route for a product with a narrow side (2 to 15). The tile twin must not run for such a product. The estimate stays at about 1.4 ms (15 % of the adjoint). This is an estimate and not a measurement.
+- Job to job, the fused adjoint differs by 4.6 % (9.44 and 9.03 ms). Compare only the forms inside one job.
 
 ### What is left
 
 1. Done in v0.10.7 (PF33). The seed kernels now take 1.91 ms together (PF34).
-2. The output layer kernel (1.79 ms against 0.36 ms in the loss). Split its loop in the source of `fm_loss.jl` (see PF34 above) and check that the adjoint calls cuBLAS for `w4b`. The estimated gain is 1.4 ms. This changes the kernel and its argument list (one more array), and needs a new JAX comparison.
+2. The output layer kernel (1.79 ms against 0.36 ms in the loss). The split of its loop alone does not help (PF35, PF36). The adjoint needs a cuBLAS-only route for a product with a side of 2 to 15. The route must also apply a lower work threshold to this product. This is a change in `cgen_contraction_emit` and in the cuBLAS plan. It needs sabotage tests and the corpus.
 3. Done: the cap of v0.10.7 was timed on the other kit kernels (KT1, KT2). `mpnn_gather` at 1e6 loses 1.2 %.
 4. The first seed kernel (0.77 ms) is slower than the other two (0.57 ms) and the cause is not known.
 
@@ -308,6 +328,6 @@ JX2 and JX3 run the same job as JX1 (same builder, same cases) with STADE v0.10.
 ## Next steps (open)
 
 1. Remove the system cuBLAS path from `cluster_env.sh` on the login node (see PF21).
-2. Done in v0.10.5 (seed rule) and v0.10.7 (tile loop). Next: split the output layer loop of `fm_loss.jl` (see "What is left", item 2).
+2. Done in v0.10.5 (seed rule) and v0.10.7 (tile loop). Next: a cuBLAS-only route for a narrow product (see "What is left", item 2). The split of the loop was tested and does not help.
 3. Done in JX1, JX2 and JX3 (see "Comparison with JAX").
 4. Train the model on a toy data set.
