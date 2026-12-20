@@ -1,6 +1,6 @@
 # STADE and a flow-matching model: differentiation and GPU port
 
-Date: 2026-12-10. No model was trained. This test checks only that STADE can differentiate the flow-matching loss and run it on a GPU.
+Date: 2026-12-10 (training run added 2026-12-20). The first tests check that STADE can differentiate the flow-matching loss and run it on a GPU. One later test trains a model on a toy data set (see "Training on a toy data set (TR1)").
 
 ## Question
 
@@ -332,10 +332,31 @@ JX2 and JX3 run the same job as JX1 (same builder, same cases) with STADE v0.10.
 - The loss of STADE is faster than the loss of JAX at all 4 sizes (0.48, 0.73, 0.72 and 0.83 of the JAX time). The adjoint divided by the loss is 4.6 to 5.4 for STADE and 2.2 to 2.6 for JAX.
 - The gradients agree with JAX: the largest relative difference at the first size is 1.9e-15 (JX2) and 2.1e-15 (JX3).
 
+## Training on a toy data set (TR1)
+
+TR1 trains the flow-matching model with generated CUDA code only. `make_train_job.jl` builds the job. The V100 runs it in one job (v0.10.10 of STADE).
+
+- **Data:** 8 Gaussians on a ring (radius 2, standard deviation 0.1). The device creates a new batch in each step with the random number generator of CUDA.jl. The noise and the times come from the same generator.
+- **Model:** the network of `fm_loss.jl` (3 hidden layers of width 128, 8 time frequencies).
+- **Step:** the adjoint of `fm_loss.jl` (batch 8192) gives the gradient. `adam_step.jl` updates the 8 parameter arrays. The learning rate falls from 2e-3 to 1e-4 in a linear way. There are 10000 steps and they take 50 s (5.0 ms per step).
+- **Sampling:** `fm_sample_step.jl` makes 100 Euler steps from noise. The sample is 16384 points.
+
+| Samples from | Within 0.3 of a mode | Mean distance to the nearest mode | Smallest and largest share of a mode |
+|---|---|---|---|
+| the data (reference) | 98.8 % | 0.127 | 0.122 and 0.130 |
+| the untrained network | 5.1 % | 0.964 | 0.122 and 0.130 |
+| the trained network | 97.8 % | 0.126 | 0.122 and 0.128 |
+
+- The loss on a fixed batch falls from 3.04 to 1.82. The loss does not go to zero, because the flow-matching loss has a lower bound above zero.
+- The trained network puts nearly all samples at a mode and covers all 8 modes in equal shares (1/8 is 0.125). The untrained network does not.
+- The loss curve is flat after step 500 (1.76 to 1.87 for each batch). The noise comes from the batch.
+- This shows that the gradient of STADE, the Adam kernel and the sampler work together on the GPU. It does not show that the model is better than a model that JAX trains.
+- Time per step: the adjoint takes about 1.2 ms of the 5.0 ms (estimated from PF-type runs at this size). The rest is the creation of the batch, the reset of the adjoint arrays and 8 Adam launches. This part is not tuned.
+
 ## Limits
 
-- No training was done. The test shows that the gradient is correct, not that the model learns.
-- The comparison with JAX covers the loss and its gradient on one GPU (see "Comparison with JAX"). It does not cover a training step.
+- The tests of the gradient do not train a model. The training run (TR1) is small: one toy data set, one seed, one run, no comparison with a model trained in JAX.
+- The comparison with JAX covers the loss and its gradient on one GPU (see "Comparison with JAX"). It does not cover a training step. The time per step of TR1 (5.0 ms) is not tuned and is not compared with JAX.
 - The network is a small 2D toy MLP.
 - Only first derivatives were tested. Likelihood by an ODE adjoint is not tested.
 - The fix is measured on the V100 only. The tile counts and the 240-block target are V100 values.
@@ -348,4 +369,4 @@ JX2 and JX3 run the same job as JX1 (same builder, same cases) with STADE v0.10.
 1. Remove the system cuBLAS path from `cluster_env.sh` on the login node (see PF21).
 2. Done in v0.10.5 (seed rule) and v0.10.7 (tile loop). Next: a cuBLAS-only route for a narrow product (see "What is left", item 2). The split of the loop was tested and does not help.
 3. Done in JX1, JX2 and JX3 (see "Comparison with JAX").
-4. Train the model on a toy data set.
+4. Done in TR1 (see "Training on a toy data set (TR1)"). Next: train the same model in JAX with the same data and compare the sample metrics and the time per step.
