@@ -29,7 +29,7 @@ cuda(src, name; kw...) = (p = joinpath(tmp, name * "_cuda.jl"); STADE.stade_cuda
 adj = joinpath(tmp, "fm_loss_b.jl"); STADE.stade_adjoint_file(here("fm_loss.jl"), adj; keep_push_pop = false, fuse_ii_loops = true)
 ddp = joinpath(tmp, "fm_loss_ddp.jl"); roles = STADE.stade_ddp_file(here("fm_loss.jl"), ddp; per_sample = [:x0, :x1, :tt], mode = :adjoint)
 stade_version = "v" * match(r"^version = \"([^\"]+)\""m, read(joinpath(@__DIR__, "..", "..", "Project.toml"), String)).captures[1]
-script = "module GB\n" * cuda(adj, "fm_loss_b") * "\nend\nmodule GA\n" * cuda(here("adam_step.jl"), "adam_step") * "\nend\nmodule GD\n" * read(ddp, String) * "\nend\n" * """
+body_src = "module GB\n" * cuda(adj, "fm_loss_b") * "\nend\nmodule GA\n" * cuda(here("adam_step.jl"), "adam_step") * "\nend\nmodule GD\n" * read(ddp, String) * "\nend\n" * """
 using MPI, CUDA, JSON3, Random, Statistics
 MPI.Init()
 const WORLD = MPI.COMM_WORLD; const WR = MPI.Comm_rank(WORLD); const WS = MPI.Comm_size(WORLD)
@@ -62,7 +62,7 @@ WS >= 4 && push!(groups, "P" * string(WS) => collect(0:WS-1))
 res["groups"] = Dict(first(g) => last(g) for g in groups)
 comms = Dict{String,Any}()
 for (nm, rk) in groups
-    c = MPI.Comm_split(WORLD, WR in rk ? 0 : MPI.UNDEFINED, WR)
+    c = MPI.Comm_split(WORLD, WR in rk ? 0 : nothing, WR)
     comms[nm] = c == MPI.COMM_NULL ? nothing : c   # nothing for a rank outside the group
 end
 gsize(nm) = length(last(first(filter(g -> first(g) == nm, groups))))
@@ -286,5 +286,21 @@ MPI.Barrier(WORLD)
 WR == 0 && println(JSON3.write(res))
 MPI.Finalize()
 """
+# The body runs inside include_string, so that the error of one rank is printed short and the other ranks stop (the stderr excerpt of the relay keeps only 4000 characters at each end).
+driver = "using Base64, MPI\nbody = String(base64decode(\"" * base64encode(body_src) * "\"))\n" * raw"""
+try
+    include_string(Main, body, "ddp_body.jl")
+catch e
+    bt = catch_backtrace()
+    msg = sprint(showerror, e, bt)
+    r = try MPI.Comm_rank(MPI.COMM_WORLD) catch; -1 end
+    println(stderr, "RANKERR rank=", r, ": ", first(msg, 2500)); flush(stderr)
+    println(stdout, "RANKERR rank=", r, ": ", first(msg, 2500)); flush(stdout)
+    sleep(3)
+    try MPI.Abort(MPI.COMM_WORLD, 1) catch end
+    exit(1)
+end
+"""
+script = driver
 open(out, "w") do io; JSON3.write(io, Dict("input" => merge(Dict{String,Any}("_script" => script, "_topology" => topology), kv))); end
 println(out, " ", filesize(out), " bytes; roles: ", length(roles))
