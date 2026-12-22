@@ -645,6 +645,52 @@ TD2 trains the model of TR2 for 10000 steps on the V100 with the global batch of
 2. Test UCX variables, or NCCL through `NCCL.jl`, for the `Allreduce` of device arrays.
 3. Measure the live peak of the STADE step (configs K, L, W) to replace the old memory reading.
 
+## STADE against Enzyme.jl on `fm_loss` (EN_V100, EN_A30)
+
+This is the first step of Part B of the plan. Only `fm_loss` is done so far. The other kernels are open.
+
+Files: `fm_enzyme.jl` (the Enzyme.jl code), `make_enzyme_job.jl` (the job builder). Results: `benchmarks/contraction_gate/results/EN_V100.json` and `EN_A30.json`.
+
+Variants:
+
+- STADE: the generated CUDA adjoint (config C).
+- E1: hand-written CUDA.jl kernels for the forward pass. Enzyme.jl differentiates each kernel with `autodiff_deferred`. The adjoint kernels run in reverse order.
+- E2: a tensor version of the loss with `CuArray` operations. Enzyme.jl differentiates the host function with `Enzyme.autodiff`.
+
+The Enzyme variants compute the gradient of the weights only. STADE also computes the adjoint of `x0`, `x1`, `tt` and `freq`. This favors Enzyme.
+
+One process runs one variant. Enzyme needs a device heap for its cache. The default heap is 8 MB. With this heap, E1 at batch 8192 and width 128 stops with an illegal memory access (code 700). The runs below use a 2 GB heap. The smallest working heap was not searched.
+
+Versions: Enzyme 0.13.220, Enzyme_jll 0.0.310, CUDA 6.4.1, GPUCompiler 2.10.1, Julia 1.11.9. STADE is v0.10.26 (`STADE.jl` unchanged since v0.10.19).
+
+### Results
+
+| GPU | Size (batch:width) | STADE (ms) | E1 (ms) | E1 / STADE | Gradient error of E1 |
+|---|---|---|---|---|---|
+| V100 | 64:8 | 0.279 | 2.50 | 9.0 | 4e-16 |
+| V100 | 8192:128 | 2.53 | 28907 | 11440 | 9e-16 |
+| A30 | 64:8 | 0.316 | 3.93 | 12.5 | 3e-16 |
+| A30 | 8192:128 | 2.88 | 18558 | 6455 | 1.5e-15 |
+
+The V100 timing has 20 timed calls. The A30 timing has 5 timed calls. The spread between the quartiles is below 5 % in every row. The error is the largest difference to the STADE gradient, divided by the largest STADE gradient entry. STADE agrees with central differences to 1.7e-6 (64:8) and to 1.5e-4 (8192:128, V100). The A30 run gives 1.6e-3 at 8192:128 because the finite-difference step is the same. The identity of the two gradients is the better check.
+
+First call, with compilation: E1 takes 17 to 21 s at 64:8 and 34 to 46 s at 8192:128. STADE takes 0.05 s or less after its code is loaded.
+
+### Memory
+
+`CUDA.@allocated` reads 0 for E1 because Enzyme allocates with `malloc` on the device. The reading does not show the cache. The arrays of E1 occupy 105.7 MB at 8192:128 (STADE: 307 MB live, 67 MB allocated in one call). The driver total of E1 is 3.0 GB, and 2 GB of it is the heap that I set. No exact peak was measured for E1. Memory results for Enzyme are therefore not comparable yet.
+
+### E2 does not run
+
+E2 fails on both GPUs while Enzyme links the compiled code: `could not load symbol "cuLogsCurrent": libcuda.so.1: undefined symbol`. The V100 node has driver 12.4. The A30 node has driver 12.8. CUDA.jl 6.4.1 (installed with Enzyme) refers to this symbol, and these drivers do not export it. I did not find the driver version that has it. The error is a valid result for this cluster, not a result about Enzyme's speed.
+
+### Reading
+
+- Enzyme.jl on CUDA gives correct gradients. It needs a large device heap, and the default heap fails.
+- E1 is 6455 to 11440 times slower than STADE at the training size. I did not measure the cause. One possible cause is the atomic adds of all threads into the same weight gradient. I did not test it.
+- E1 is a direct port. A different thread layout for E1 may be faster. The plan covers this in the effort metric.
+- Not done: Reactant (the CUDA artifact is now installed, the load is not tested), Enzyme on the CPU, other kernels, the memory protocol of the plan.
+
 ## Limits
 
 - The tests of the gradient do not train a model. The training runs (TR1, TR2) use one toy data set and 3 seeds.
