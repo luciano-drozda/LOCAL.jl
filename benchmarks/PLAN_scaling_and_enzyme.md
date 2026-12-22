@@ -132,7 +132,7 @@ Checks added by this plan (the PROCEDURE checks G1 to G9 also apply):
 
 | Id | Check | Limit |
 |---|---|---|
-| M1 | Control. Allocate a dummy array of 100 MB in a memory run. | Every reading grows by 100 MB within 1 MB (driver reading within 34 MB). A reading that does not grow is a broken instrument. |
+| M1 | Control. Allocate a dummy array of 100 MB in a memory run. | Every STADE reading grows by 100 MB within 1 MB. Every JAX reading grows by at least 100 MB, because XLA rounds the array up (a 100 MB array takes 134.2 MB). The driver reading is good to 34 MB. A reading that does not grow is a broken instrument. |
 | M2 | Memory after 10000 training steps against memory after 10 steps | Equal within 1 MB for the exact reading. A larger value means a leak. |
 | M3 | Per-GPU memory with the same local batch on 1 GPU and on P GPUs (weak scaling) | The exact readings differ by the communication buffers only. Report the difference. |
 

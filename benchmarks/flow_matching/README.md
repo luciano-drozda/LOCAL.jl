@@ -512,6 +512,42 @@ JX4 is the job of JX2 with one case, the size of the training run (batch 8192, w
 - Both frameworks spend 0.9 ms in cuBLAS in the gradient (PF37, PJ1). The difference is in the other kernels (1.07 ms against 0.31 ms).
 - The ratio falls when the batch grows (JX2 and JX3: 1.40 at batch 65536 and width 128, 1.39 at batch 262144). The gap at the training size is mostly a cost that does not grow with the batch.
 
+## Time and memory with the full protocols (S0full)
+
+Job S0full ran on the V100 (krakengpu1) with STADE v0.10.19 (commit 6666ac8d, clean tree). It used the runtime protocol and the memory protocol v2 of `stade_vs_jax/PROCEDURE.md`. It made 44 runs and had 0 failed checks. `fm_mem_report.py` made the tables. The full tables are in `S0_tables.md`.
+
+### Time (median of 30 timed calls, host clock with device synchronization)
+
+| Size (batch, width) | STADE primal | JAX primal | STADE adjoint | JAX adjoint, same outputs | Gap of the adjoint |
+|---|---:|---:|---:|---:|---:|
+| 8192, 64 | 0.200 | 0.400 | 0.957 | 0.917 | 1.04 |
+| 8192, 128 | 0.433 | 0.446 | 1.924 | 1.259 | 1.53 |
+| 65536, 128 | 2.148 | 3.912 | 8.942 | 8.340 | 1.07 |
+| 65536, 256 | 4.942 | 5.794 | 22.551 | 16.232 | 1.39 |
+| 262144, 128 | 6.598 | 9.116 | 31.029 | 25.284 | 1.23 |
+
+- The STADE primal is faster than JAX at all five sizes. The geometric mean of the gap is 0.70.
+- The STADE adjoint is slower than JAX at all five sizes. The geometric mean of the gap is 1.24.
+- The JAX function in this job returns the scratch arrays `feat`, `h1`, `h2` and `h3` (as the STADE kernel does). The earlier jobs JX2 to JX4 differentiate the loss only. The gap to that loss-only JAX gradient is larger (1.11 to 1.59).
+- The STADE adjoint matches the earlier jobs within 1 % at three sizes. It is 4.5 % lower at 8192 x 64 and 6.1 % lower at 8192 x 128. The second value is above the 5 % noise limit of the protocol. A repeat of the time phase is open.
+
+### Memory (exact readings in MB)
+
+The old STADE reading sums the live inputs and every allocation of one call. The live reading takes the live peak of the temporary arrays (configs K and L). Control W gives the cumulative sum in all five sizes. The live reading is therefore valid.
+
+| Size (batch, width) | STADE old | STADE live | JAX peak | JAX footprint | Gap (live) |
+|---|---:|---:|---:|---:|---|
+| 8192, 64 | 53.5 | 36.7 | 140.5 | 58.9 | 0.26 to 0.62 |
+| 8192, 128 | 121.0 | 70.7 | 182.5 | 113.6 | 0.39 to 0.62 |
+| 65536, 128 | 1031.3 | 561.6 | 915.2 | 914.9 | 0.61 |
+| 65536, 256 | 2039.6 | 1100.0 | 1789.4 | 1789.0 | 0.61 |
+| 262144, 128 | 4123.6 | 2244.5 | 3653.8 | 3653.8 | 0.61 |
+
+- The JAX peak holds the scratch space of the compiler. The JAX footprint is the live bytes before the first call, plus the output bytes, plus the temporary bytes of `memory_analysis()`. The gap is given as a range between the two readings.
+- STADE uses 0.61 times the memory of JAX for the adjoint at the three large sizes. STADE keeps `feat`, `h1`, `h2` and `h3` on the device and JAX does not. The STADE reading is lower in spite of this.
+- The driver readings (nvidia-smi) of the adjoint are within 3 % of JAX at the three large sizes (gap 1.03). The driver reading holds the cache of the allocator. It is not the exact need.
+- For the primal at the largest size, STADE needs 1122 MB (live) and JAX needs 862 MB (footprint). The gap is 1.30.
+
 ## Limits
 
 - The tests of the gradient do not train a model. The training runs (TR1, TR2) use one toy data set and 3 seeds.
