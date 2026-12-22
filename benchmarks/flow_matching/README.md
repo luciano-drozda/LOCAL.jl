@@ -548,6 +548,85 @@ The old STADE reading sums the live inputs and every allocation of one call. The
 - The driver readings (nvidia-smi) of the adjoint are within 3 % of JAX at the three large sizes (gap 1.03). The driver reading holds the cache of the allocator. It is not the exact need.
 - For the primal at the largest size, STADE needs 1122 MB (live) and JAX needs 862 MB (footprint). The gap is 1.30.
 
+## Data-parallel step with `stade_ddp` (DD5full, DV3full, JD2full, AR1 to AR3)
+
+Part A of `../PLAN_scaling_and_enzyme.md` runs the step of the flow-matching model on several GPUs. `make_ddp_job.jl` builds the job. The input is `fm_loss.jl`, unchanged. `stade_ddp_file` with `per_sample = [:x0, :x1, :tt]` writes the code that zeroes the buffers and sums the gradients with `MPI.Allreduce!`. The step has five parts: draw a batch, reset the buffers, run the adjoint, sum the gradients and the loss, and update with Adam. `fm_ddp_report.py` makes the tables (`DD5_tables.md`, `DV3_tables.md`). `fm_ddp_compare.py` compares with JAX (`DD5_vs_JD2.md`).
+
+Hardware: 4 A30 GPUs on two nodes (two GPUs for each node, linked with NVLink) for DD5full, and 2 V100 GPUs on two nodes for DV3full. MPI is Open MPI 4.1.7 (HPC-X) and it is CUDA-aware. A group is a set of ranks. P1 is one GPU. P2n is two GPUs of one node. P2x is two GPUs of two nodes. P4 is four GPUs.
+
+### Checks
+
+- **Gradient.** The summed gradient agrees with one adjoint call on the whole global batch. The largest relative error is 4.7e-15 in all groups on both machines (limit 1e-12).
+- **Memory control M1.** A dummy array of 100 MB raises the live bytes by 100.0 MB in all cases.
+- **Memory control M2.** The live bytes after 200 steps equal the live bytes after 10 steps in all cases. There is no leak.
+- **Memory control M3.** The exact memory of a rank does not change from one GPU to four GPUs (0.0 %). The communication needs no extra device memory that the reading can see.
+
+### Weak scaling on the A30 (local batch 8192, ms for each step, median of 10 rotating blocks of 500 steps)
+
+| Width | P1 | P2n | P2x | P4 | Efficiency P2n | Efficiency P2x | Efficiency P4 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 128 | 1.898 | 2.372 | 2.651 | 3.765 | 0.80 | 0.72 | 0.50 |
+| 512 | 7.390 | 9.047 | 10.355 | 11.908 | 0.82 | 0.71 | 0.62 |
+| 1024 | 22.684 | 28.474 | 32.867 | 36.009 | 0.80 | 0.69 | 0.63 |
+
+- The efficiency is the time of P1 divided by the time of the group. The spread of the blocks is below 5 % except at width 128 (7.6 %) and width 1024 (6.4 %). No trend with the position of the block exists.
+- At widths 512 and 1024 the adjoint time does not change with the group (22.1 ms at width 1024). At width 128 it grows from 1.59 ms (P1) to 2.2 ms (P2n, P2x, P4). I did not find the cause. At widths 512 and 1024 the loss in efficiency comes from the `Allreduce`. At width 1024 it takes 6.6 ms (P2n), 11.6 ms (P2x) and 14.6 ms (P4). This is 22 %, 34 % and 39 % of the step.
+- On the V100 (P2x only) the efficiency is 0.73, 0.70 and 0.68 for widths 128, 512 and 1024. The `Allreduce` takes 13.0 ms at width 1024 (33 % of the step).
+- Strong scaling (global batch 32768) on the A30 gives a speedup of 2.0 (P2n) and 2.7 (P4) at width 1024. The efficiency of P2n is 1.00 at width 1024. The P1 reference has a superlinear cost at this batch, so read the speedup against the time of P1 with care.
+
+### JAX on the same two A30 GPUs (JD2full)
+
+JAX 0.12.0 runs the step in one process with `shard_map` over the two GPUs. The gradient is summed with `psum` (the check gives an error of 0 against two single-GPU gradients).
+
+| Mode and width | STADE 1 GPU | STADE 2 GPUs | JAX 1 GPU | JAX 2 GPUs | STADE eff. | JAX eff. | STADE / JAX, 2 GPUs |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| weak 128 | 1.898 | 2.372 | 0.548 | 1.031 | 0.80 | 0.53 | 2.30 |
+| weak 512 | 7.390 | 9.047 | 4.371 | 4.591 | 0.82 | 0.95 | 1.97 |
+| weak 1024 | 22.684 | 28.474 | 14.322 | 14.726 | 0.80 | 0.97 | 1.93 |
+| strong 1024 | 98.247 | 48.974 | 56.824 | 29.287 | 1.00 | 0.97 | 1.67 |
+
+- JAX hides the communication. Its weak efficiency at width 1024 is 0.97.
+- The STADE step on one GPU is 1.6 times the JAX step at width 1024 and 3.5 times at width 128. These are step times (batch draw, reset, adjoint, Adam). The V100 comparison TR2 gave 2.0 at width 128. The A30 gap at width 128 is larger. I did not look for the cause.
+- The two causes add up: the single-GPU step is slower, and the `Allreduce` is not hidden. At width 1024 STADE needs 1.93 times the time of JAX on two GPUs.
+
+### Memory of one GPU, two GPUs, weak mode (MB, exact readings)
+
+| Width | STADE live setup | STADE exact, old | JAX peak | JAX footprint | STADE old / JAX peak | STADE old / JAX footprint |
+|---:|---:|---:|---:|---:|---:|---:|
+| 128 | 54.5 | 121.9 | 156.0 | 53.2 | 0.78 | 2.29 |
+| 512 | 221.5 | 523.7 | 307.2 | 227.1 | 1.71 | 2.31 |
+| 1024 | 473.5 | 1077.8 | 689.7 | 504.5 | 1.56 | 2.14 |
+
+- The STADE reading is the old reading (live setup plus all bytes that one step allocates). It is an upper bound. The live peak of the temporary arrays was not measured in this job.
+- The JAX peak holds the scratch space of the compiler. The JAX footprint is the smallest reading. The gap is therefore a range: 0.78 to 2.29 at width 128, and 1.56 to 2.14 at width 1024.
+- STADE keeps `feat` and the six arrays `h1`, `h1b`, `h2`, `h2b`, `h3`, `h3b` on the device. JAX does not keep them. At width 1024 these arrays are about 400 MB.
+
+### Cause of the `Allreduce` time (AR1 to AR3)
+
+AR1 to AR3 time `MPI.Allreduce!` alone on the same ranks. The nine calls of the generated code carry 17.0 MB at width 1024.
+
+- **No staging gain.** A copy to the host, an `Allreduce` of the host array and a copy back (7.0 ms at P2n) cost the same as the call on the device arrays (6.8 to 7.8 ms).
+- **Low rate.** The host-array `Allreduce` of 17 MB needs 3.1 ms at P2n (5.4 GB/s). The two GPUs of a node share NVLink (`nvidia-smi topo` shows NV4), so the link is not the limit.
+- **Large messages are slow.** One flat device array of 4 MB or 16 MB takes 25 to 47 ms in AR2 and AR3. The nine separate calls of the same total size take 6.8 to 7.8 ms. AR1 gave the opposite: 6.4 ms for a flat array of 16 MB and 66 ms for the nine calls. The time therefore depends on the state of the buffers. I did not find the reason. The CUDA memory pool setting (`JULIA_CUDA_MEMORY_POOL=none`) changed nothing (AR3).
+- **UCX settings not tested.** The UCX build has the `cuda_ipc` transport. I did not test other UCX variables.
+- The training step does not overlap the `Allreduce` with the adjoint. JAX does overlap it (NCCL).
+
+### Result against the criteria of the plan
+
+| Criterion | Value | Result |
+|---|---|---|
+| Gradient error below 1e-12 | 4.7e-15 | pass |
+| Weak efficiency at least 0.85 at width 1024 on 2 GPUs | 0.80 (P2n), 0.69 (P2x), 0.68 (V100 P2x) | fail |
+| STADE step within 1.25 times JAX | 1.93 (2 GPUs, width 1024) | fail |
+| Exact memory within 1.25 times the JAX footprint | 2.14 (width 1024, old reading) | fail (upper bound) |
+| Memory for communication below 5 % | 0.0 % | pass |
+
+### Next steps for Part A
+
+1. Bucket the nine arrays and start the `Allreduce` while the adjoint still runs (the generated code has one blocking call for each array).
+2. Test UCX variables, or NCCL through `NCCL.jl`, for the `Allreduce` of device arrays.
+3. Measure the live peak of the STADE step (configs K, L, W) to replace the old memory reading.
+
 ## Limits
 
 - The tests of the gradient do not train a model. The training runs (TR1, TR2) use one toy data set and 3 seeds.

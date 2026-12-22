@@ -8,6 +8,7 @@
 #   check  gradient of the group against one adjoint call on the whole global batch (rank 0 of the group). Limit 1e-12 (relative to the largest gradient entry).
 #   mem    memory protocol of ../../stade_vs_jax/PROCEDURE.md section 4 for each group and each local batch: settle, mem0, inputs, setup, first step, settle, 3 steps, read. Checks M1 and M2.
 #          Readings of every rank: driver (CUDA.total_memory - CUDA.free_memory), live bytes (CUDA.used_memory), bytes that one step allocates (CUDA.@allocated).
+#   train  10000 steps of training with the global batch of TR2 (train_steps, train_nb, train_nh), per group: time per step, loss curve, sample metrics, live memory after 10 and after all steps
 #   time   time per step in rotating blocks (each group in each position), weak and strong scaling, and the parts of one step (draw, reset, adjoint, allreduce, adam) of every group.
 # Input fields (all optional): phases, widths (list of n_h), nb_local (weak, default 8192), nb_strong (global batch of the strong mode, default 32768), block (steps of one block, default 500),
 #   rounds (default 10), leak_steps (default 200), check_nh (default 128), check_nb_local (default 2048).
@@ -30,7 +31,7 @@ cuda(src, name; kw...) = (p = joinpath(tmp, name * "_cuda.jl"); STADE.stade_cuda
 adj = joinpath(tmp, "fm_loss_b.jl"); STADE.stade_adjoint_file(here("fm_loss.jl"), adj; keep_push_pop = false, fuse_ii_loops = true)
 ddp = joinpath(tmp, "fm_loss_ddp.jl"); roles = STADE.stade_ddp_file(here("fm_loss.jl"), ddp; per_sample = [:x0, :x1, :tt], mode = :adjoint)
 stade_version = "v" * match(r"^version = \"([^\"]+)\""m, read(joinpath(@__DIR__, "..", "..", "Project.toml"), String)).captures[1]
-body_src = "module GB\n" * cuda(adj, "fm_loss_b") * "\nend\nmodule GA\n" * cuda(here("adam_step.jl"), "adam_step") * "\nend\nmodule GD\n" * read(ddp, String) * "\nend\n" * """
+body_src = "module GB\n" * cuda(adj, "fm_loss_b") * "\nend\nmodule GS\n" * cuda(here("fm_sample_step.jl"), "fm_sample_step") * "\nend\nmodule GA\n" * cuda(here("adam_step.jl"), "adam_step") * "\nend\nmodule GD\n" * read(ddp, String) * "\nend\n" * """
 using MPI, CUDA, JSON3, Random, Statistics
 MPI.Init()
 const WORLD = MPI.COMM_WORLD; const WR = MPI.Comm_rank(WORLD); const WS = MPI.Comm_size(WORLD)
@@ -282,6 +283,73 @@ if "time" in phases
         states = nothing; settle()
     end
     res["time"] = timer
+end
+# ------------------------------------------------------------------ phase train
+# Training with the global batch of TR2 (train_nb = 8192) divided over the group, 10000 steps, width 128. Same data, schedule and metrics as TR1 and TR2. Every rank draws its own batch.
+if "train" in phases
+    tsteps = Int(getc(:train_steps, 10000)); nbt = Int(getc(:train_nb, 8192)); nht = Int(getc(:train_nh, 128))
+    centers = [(ring * cos(2pi * m / 8), ring * sin(2pi * m / 8)) for m in 0:7]
+    function metrics(xh)
+        n = length(xh) ÷ 2
+        d = zeros(n); mm = zeros(Int, n)
+        for i in 1:n
+            best = Inf; bm = 0
+            for (q, c) in enumerate(centers)
+                dd = hypot(xh[2i - 1] - c[1], xh[2i] - c[2])
+                if dd < best; best = dd; bm = q; end
+            end
+            d[i] = best; mm[i] = bm
+        end
+        shares = [count(==(q), mm) / n for q in 1:8]
+        return Dict("fraction_within_0.3" => mean(d .< 0.3), "mean_distance_to_mode" => mean(d), "min_mode_share" => minimum(shares), "max_mode_share" => maximum(shares), "finite" => all(isfinite, xh))
+    end
+    ns = 16384; nsamp = 100; d_in = 2 + 2 * n_f
+    sfeat = CUDA.zeros(Float64, ns * d_in); sh1 = CUDA.zeros(Float64, ns * nht); sh2 = CUDA.zeros(Float64, ns * nht); sh3 = CUDA.zeros(Float64, ns * nht)
+    function sample(Wd, fr)
+        xa = CUDA.randn(Float64, 2ns); xb = CUDA.zeros(Float64, 2ns); dt = 1.0 / nsamp
+        for s in 0:nsamp-1
+            GS.fm_sample_step_cuda(xb, xa, s * dt, dt, fr, Wd[:w1], Wd[:b1], Wd[:w2], Wd[:b2], Wd[:w3], Wd[:b3], Wd[:w4], Wd[:b4], sfeat, sh1, sh2, sh3, nht, ns, n_f)
+            xa, xb = xb, xa
+        end
+        return Array(xa)
+    end
+    trr = Any[]
+    for (nm, rk) in groups
+        MPI.Barrier(WORLD)
+        comm = comms[nm]; comm === nothing && continue
+        P = gsize(nm); me = MPI.Comm_rank(comm)
+        CUDA.seed!(7000 + WR)
+        S = make_state(div(nbt, P), nht, nbt)
+        W0 = Dict(k => copy(S[:W][k]) for k in names)
+        rec = Dict{String,Any}("group" => nm, "size" => P, "nb_local" => div(nbt, P), "nb_global" => nbt, "n_h" => nht, "steps" => tsteps, "rank" => WR)
+        try
+            settle(); live0 = live_mb()
+            curve = Any[]
+            for step in 1:10; ddp_step!(S, comm, step, tsteps); end
+            sync(); settle(); rec["live_10_mb"] = live_mb() - live0
+            MPI.Barrier(comm); sync(); t0 = time()
+            for step in 11:tsteps
+                ddp_step!(S, comm, step, tsteps)
+                if step % 500 == 0
+                    sync(); l = Array(S[:gl])[1]; push!(curve, Dict("step" => step, "loss" => l))
+                end
+            end
+            sync(); rec["ms_per_step"] = 1000 * (time() - t0) / (tsteps - 10)
+            settle(); rec["live_end_mb"] = live_mb() - live0; rec["loss_curve"] = curve
+            GD.fm_loss_b_check_replicas(S[:freq], S[:W][:w1], S[:W][:b1], S[:W][:w2], S[:W][:b2], S[:W][:w3], S[:W][:b3], S[:W][:w4], S[:W][:b4], S[:glb], comm)
+            if me == 0
+                dx0 = CUDA.zeros(Float64, 2ns); dx1 = CUDA.zeros(Float64, 2ns); dtt = CUDA.zeros(Float64, ns); draw!(dx0, dx1, dtt, ns)
+                rec["metrics_data"] = metrics(Array(dx1)); rec["metrics_untrained"] = metrics(sample(W0, S[:freq])); rec["metrics_trained"] = metrics(sample(S[:W], S[:freq]))
+                rec["parameters_changed"] = maximum(maximum(abs.(Array(S[:W][k]) .- Array(W0[k]))) for k in names)
+            end
+        catch ex
+            rec["error"] = first(sprint(showerror, ex), 800)
+        end
+        all = MPI.gather(JSON3.write(rec), WORLD; root = 0)
+        WR == 0 && push!(trr, [JSON3.read(x) for x in all])
+        S = nothing; settle()
+    end
+    res["train"] = trr
 end
 MPI.Barrier(WORLD)
 WR == 0 && println(JSON3.write(res))
