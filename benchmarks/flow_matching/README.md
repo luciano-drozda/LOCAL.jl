@@ -611,6 +611,24 @@ AR1 to AR3 time `MPI.Allreduce!` alone on the same ranks. The nine calls of the 
 - **UCX settings not tested.** The UCX build has the `cuda_ipc` transport. I did not test other UCX variables.
 - The training step does not overlap the `Allreduce` with the adjoint. JAX does overlap it (NCCL).
 
+### Training with two GPUs (TD2)
+
+TD2 trains the model of TR2 for 10000 steps on the V100 with the global batch of 8192, width 128, the same schedule and the same metrics. P1 runs on one GPU. P2x runs on two GPUs of two nodes, with a local batch of 4096 for each GPU. Each rank draws its own batch.
+
+| | P1 (one V100) | P2x (two V100) | TR2, STADE (earlier job) | Data |
+|---|---:|---:|---:|---:|
+| Samples within 0.3 of a mode | 97.9 % | 97.6 % | 97.6 %, 97.8 %, 97.9 % | 99.0 % |
+| Mean distance to the nearest mode | 0.124 | 0.125 | 0.124 to 0.126 | 0.125 |
+| Smallest and largest share of a mode | 0.122 and 0.132 | 0.121 and 0.130 | 0.121 and 0.132 | 0.121 and 0.128 |
+| Loss at step 10000 | 1.82 | 1.78 | 1.81 | - |
+| Time per step (ms) | 2.26 | 2.39 | 2.34 | - |
+| Change of the live bytes, step 10 to step 10000 | 0 | 0 | - | - |
+
+- **Quality:** the data-parallel run gives the same quality as one GPU and as TR2. The differences are smaller than the differences between seeds in TR2. This run uses one seed.
+- **Time:** two GPUs give no gain at this size. The local batch of 4096 saves about 1 ms of the adjoint, and the `Allreduce` costs about the same (0.6 ms at width 128 in DV3full, and more with the 9 calls of a smaller batch). The step takes 2.39 ms against 2.26 ms.
+- **Memory control M2:** the live bytes do not grow in 10000 steps, on both groups.
+- The replicas of the weights stay equal (the check `check_replicas` ran at the end of every group without error).
+
 ### Result against the criteria of the plan
 
 | Criterion | Value | Result |

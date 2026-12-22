@@ -345,7 +345,7 @@ if "train" in phases
         catch ex
             rec["error"] = first(sprint(showerror, ex), 800)
         end
-        all = MPI.gather(JSON3.write(rec), WORLD; root = 0)
+        all = MPI.gather(JSON3.write(rec), comm; root = 0)   # the group communicator: ranks outside the group do not reach this line
         WR == 0 && push!(trr, [JSON3.read(x) for x in all])
         S = nothing; settle()
     end
