@@ -44,6 +44,12 @@ for _ in range(8):
 live, cum, peak, size, rows, ev = 0, 0, 0, {}, [], []
 for n, l in enumerate(lines):
     s = l.strip()
+    # a Float64 scalar adjoint is boxed in a one-element array: `scaleb = CuArray([scaleb])` (8 bytes, counted as one element; it is not freed)
+    sc = re.match(r"^([\w!]+) = CuArray\(\[\w+\]\)$", s)
+    if sc:
+        size[sc.group(1)] = eb; live += eb; cum += eb; peak = max(peak, live)
+        rows.append((n, sc.group(1), "[scalar]", eb)); ev.append(("a", sc.group(1), eb))
+        continue
     if re.search(r"\b(CuArray|CUDA\.(zeros|ones|fill)|similar)\b", s) and not re.match(r"^[\w!]+ = (CuArray\{\w+\}\(undef, .*\)|CUDA\.zeros\(\w+, .*\))$", s):
         if "@cuda" not in s and "gemm" not in s and "view(" not in s:
             sys.exit("unknown allocation form at line %d: %s" % (n, s[:120]))
