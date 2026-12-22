@@ -225,6 +225,24 @@ def mlp3_push(a):
     return {"z1": z1, "a1": a1, "z2": z2, "a2": a2, "y": y}
 
 
+def fm_loss(a):
+    # flow-matching loss of kernels/nn/fm_loss.jl. The scratch arrays feat, h1, h2, h3 are outputs, like h1 and h2 of mlp3. The loss array is read (the kernel adds to it).
+    nb, n_h, n_f = (int(a[k]) for k in ("nb", "n_h", "n_f"))
+    d_in = 2 + 2 * n_f
+    silu = lambda s: s / (1.0 + jnp.exp(-s))
+    x0 = jnp.asarray(a["x0"]).reshape(nb, 2); x1 = jnp.asarray(a["x1"]).reshape(nb, 2); tt = jnp.asarray(a["tt"]); freq = jnp.asarray(a["freq"])
+    xt = (1.0 - tt)[:, None] * x0 + tt[:, None] * x1
+    ang = tt[:, None] * freq[None, :]
+    feat = jnp.concatenate([xt, jnp.sin(ang), jnp.cos(ang)], axis=1)
+    h1 = silu(feat @ jnp.asarray(a["w1"]).reshape(n_h, d_in).T + a["b1"])
+    h2 = silu(h1 @ jnp.asarray(a["w2"]).reshape(n_h, n_h).T + a["b2"])
+    h3 = jnp.tanh(h2 @ jnp.asarray(a["w3"]).reshape(n_h, n_h).T + a["b3"])
+    v = h3 @ jnp.asarray(a["w4"]).reshape(2, n_h).T + a["b4"]
+    r = v - (x1 - x0)
+    loss = jnp.asarray(a["loss"]) + a["scale"] * jnp.sum(r * r)
+    return {"loss": loss, "feat": feat.reshape(-1), "h1": h1.reshape(-1), "h2": h2.reshape(-1), "h3": h3.reshape(-1)}
+
+
 def mpnn_gather(a):
     nn, nf, nm = (int(a[k]) for k in ("nn", "nf", "nm"))
     rowptr = jnp.asarray(a["rowptr"])
@@ -393,5 +411,5 @@ def mg2d_poisson(a):
 
 
 FUNCS = {f.__name__: f for f in (heat3d_step, heat3d_multi, heat1d_multi, wave2d_step, burgers2d_step, swe2d_step, euler2d_step, euler3d_step,
-                                 ufv_scatter_step, ufv_gather_step, mlp3, mlp3_push, mpnn_gather, transformer_block, unet2, conv3x3, mg2d_poisson)}
+                                 ufv_scatter_step, ufv_gather_step, mlp3, mlp3_push, fm_loss, mpnn_gather, transformer_block, unet2, conv3x3, mg2d_poisson)}
 FUNCS["conv3x3w"] = conv3x3

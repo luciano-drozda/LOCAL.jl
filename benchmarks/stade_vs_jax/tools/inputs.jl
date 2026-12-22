@@ -13,7 +13,7 @@ bench_kernel_path(name) = begin
 end
 
 # arrays that a kernel fills as scratch (a different algorithm needs them, the JAX function has none): the parity check seeds them with zero
-bench_scratch(name) = name == "conv3x3w" ? Symbol[:uu, :vv, :mm] : Symbol[]
+bench_scratch(name) = name == "conv3x3w" ? Symbol[:uu, :vv, :mm] : name == "fm_loss" ? Symbol[:feat, :h1, :h2, :h3] : Symbol[]
 
 bi_rng(name, size) = MersenneTwister(hash((name, size)) % typemax(Int32))
 bi_u(rng, n, lo, hi) = lo .+ (hi - lo) .* rand(rng, n)
@@ -90,6 +90,13 @@ function bench_sizes(name)
         t["bench_3M"] = (n0 = 1024, n1 = 1024, n2 = 1024, n3 = 1024)
         t["bench_13M"] = (n0 = 2048, n1 = 2048, n2 = 2048, n3 = 2048)
         t["bench_79M"] = (n0 = 5120, n1 = 5120, n2 = 5120, n3 = 5120)
+    elseif name == "fm_loss"
+        # batch size, width of the hidden layers, number of time frequencies (the flow-matching loss of ../flow_matching)
+        t["tiny"] = (nb = 5, n_h = 4, n_f = 2)
+        t["small"] = (nb = 13, n_h = 7, n_f = 3)
+        t["bench_b8192_h64"] = (nb = 8192, n_h = 64, n_f = 8); t["bench_b8192_h128"] = (nb = 8192, n_h = 128, n_f = 8)
+        t["bench_b65536_h128"] = (nb = 65536, n_h = 128, n_f = 8); t["bench_b262144_h128"] = (nb = 262144, n_h = 128, n_f = 8)
+        t["bench_b65536_h256"] = (nb = 65536, n_h = 256, n_f = 8)
     elseif name in ("ufv_scatter_step", "ufv_gather_step")
         t["small"] = (nx = 9,)
         t["tiny"] = (nx = 6,); t["bench_1e5"] = (nx = 316,); t["bench_1e6"] = (nx = 1000,); t["bench_4e6"] = (nx = 2000,)
@@ -216,6 +223,14 @@ function bench_inputs(name, size)
         scratch = name == "mlp3" ? Pair{Symbol,Any}[:h1 => zeros(sz.n1), :h2 => zeros(sz.n2)] :
                                    Pair{Symbol,Any}[:z1 => zeros(sz.n1), :a1 => zeros(sz.n1), :z2 => zeros(sz.n2), :a2 => zeros(sz.n2)]
         return vcat(base, scratch, Pair{Symbol,Any}[:y => zeros(sz.n3), :n0 => sz.n0, :n1 => sz.n1, :n2 => sz.n2, :n3 => sz.n3])
+    end
+    if name == "fm_loss"
+        nb, n_h, n_f = sz.nb, sz.n_h, sz.n_f; d_in = 2 + 2 * n_f
+        return Pair{Symbol,Any}[:loss => zeros(1), :x0 => randn(rng, 2nb), :x1 => randn(rng, 2nb), :tt => rand(rng, nb), :freq => 2pi .* collect(1.0:n_f),
+            :w1 => randn(rng, n_h * d_in) ./ sqrt(d_in), :b1 => 0.3 .* randn(rng, n_h), :w2 => randn(rng, n_h * n_h) ./ sqrt(n_h), :b2 => 0.3 .* randn(rng, n_h),
+            :w3 => randn(rng, n_h * n_h) ./ sqrt(n_h), :b3 => 0.3 .* randn(rng, n_h), :w4 => randn(rng, 2n_h) ./ sqrt(n_h), :b4 => 0.3 .* randn(rng, 2),
+            :scale => 1.0 / (2nb), :feat => zeros(nb * d_in), :h1 => zeros(nb * n_h), :h2 => zeros(nb * n_h), :h3 => zeros(nb * n_h),
+            :n_h => n_h, :nb => nb, :n_f => n_f]
     end
     if name in ("ufv_scatter_step", "ufv_gather_step")
         m = bi_mesh(rng, sz.nx)

@@ -70,6 +70,8 @@ function ck_run_adjoint(m, name, args, seed, deps)
         elseif occursin("_stack", s); si += 1; push!(vals, stacks[si])
         elseif endswith(s, "b") && haskey(primal, Symbol(s[1:end-1]))
             base = Symbol(s[1:end-1]); pv = primal[base]
+            # a Float64 scalar input (fm_loss: scale) has a scalar adjoint: pass 0.0, the function returns it. Its value is not checked.
+            pv isa Real && (push!(vals, 0.0); continue)
             buf = base in deps ? copy(seed[base]) : zeros(size(pv)); adj[base] = buf; push!(vals, buf)
         else error("cannot map adjoint argument $nm") end
     end
@@ -86,6 +88,7 @@ function ck_run_tangent(m, name, args, dir, deps)
         if haskey(primal, nm); push!(vals, ck_dup(primal[nm]))
         elseif endswith(s, "d") && haskey(primal, Symbol(s[1:end-1]))
             base = Symbol(s[1:end-1]); pv = primal[base]
+            pv isa Real && (push!(vals, 0.0); continue)   # a Float64 scalar input: tangent direction zero
             buf = haskey(dir, base) ? copy(dir[base]) : zeros(size(pv)); tan[base] = buf; push!(vals, buf)
         else error("cannot map tangent argument $nm") end
     end

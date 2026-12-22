@@ -92,7 +92,10 @@ function _adj_setup(fb, finit, base::Dict{Symbol,Any}, zer; like = base)   # lik
         elseif occursin("_stack", s)
             si += 1; push!(vals, st[si])
         elseif endswith(s, "b") && haskey(base, Symbol(s[1:end-1]))
-            b = Symbol(s[1:end-1]); buf = zer(like[b]); g[b] = buf; push!(vals, buf)
+            b = Symbol(s[1:end-1])
+            # a Float64 scalar input (fm_loss: scale) has a scalar adjoint: pass 0.0. It is not a buffer and is not compared.
+            like[b] isa Real && (push!(vals, 0.0); continue)
+            buf = zer(like[b]); g[b] = buf; push!(vals, buf)
         else
             error("cannot map adjoint argument $nm")
         end
