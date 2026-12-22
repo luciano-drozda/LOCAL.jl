@@ -185,7 +185,7 @@ function mem_case(nm, nb, n_h, nbg, comm)
     sync()
     r["after_driver_mb"] = drv_mb() - mem0; r["after_live_mb"] = live_mb() - live0
     r["alloc_step_mb"] = CUDA.@allocated(ddp_step!(S, comm, 5, steps)) / 1e6; sync()
-    r["peak_exact_mb"] = r["after_live_mb"] + r["alloc_step_mb"]
+    r["peak_exact_mb"] = r["setup_live_mb"] + r["alloc_step_mb"]   # old reading: live setup + bytes of one step. after_live_mb is read before a settle, so it holds garbage of the steps 2 to 4.
     for s in 6:10; ddp_step!(S, comm, s, steps); end
     sync(); settle(); r["live_10_mb"] = live_mb() - live0
     for s in 11:steps; ddp_step!(S, comm, s, steps); end
