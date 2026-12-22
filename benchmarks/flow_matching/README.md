@@ -672,7 +672,7 @@ Versions: Enzyme 0.13.220, Enzyme_jll 0.0.310, CUDA 6.4.1, GPUCompiler 2.10.1, J
 | A30 | 64:8 | 0.316 | 3.93 | 12.5 | 3e-16 |
 | A30 | 8192:128 | 2.88 | 18558 | 6455 | 1.5e-15 |
 
-The V100 timing has 20 timed calls. The A30 timing has 5 timed calls. The spread between the quartiles is below 5 % in every row. The error is the largest difference to the STADE gradient, divided by the largest STADE gradient entry. STADE agrees with central differences to 1.7e-6 (64:8) and to 1.5e-4 (8192:128, V100). The A30 run gives 1.6e-3 at 8192:128 because the finite-difference step is the same. The identity of the two gradients is the better check.
+The V100 timing has 20 timed calls. The A30 timing has 5 timed calls. The spread between the quartiles is below 5 % in every row. The error is the largest difference to the STADE gradient, divided by the largest STADE gradient entry. STADE agrees with central differences to 1.7e-6 (64:8) and to 1.5e-4 (8192:128, V100) and 1.6e-3 (8192:128, A30). The cause of the larger A30 value was not examined. The direct comparison with the STADE gradient is the better check.
 
 First call, with compilation: E1 takes 17 to 21 s at 64:8 and 34 to 46 s at 8192:128. STADE takes 0.05 s or less after its code is loaded.
 
