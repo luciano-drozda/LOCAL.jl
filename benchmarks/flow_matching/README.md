@@ -625,7 +625,7 @@ TD2 trains the model of TR2 for 10000 steps on the V100 with the global batch of
 | Change of the live bytes, step 10 to step 10000 | 0 | 0 | - | - |
 
 - **Quality:** the data-parallel run gives the same quality as one GPU and as TR2. The differences are smaller than the differences between seeds in TR2. This run uses one seed.
-- **Time:** two GPUs give no gain at this size. The local batch of 4096 saves about 1 ms of the adjoint, and the `Allreduce` costs about the same (0.6 ms at width 128 in DV3full, and more with the 9 calls of a smaller batch). The step takes 2.39 ms against 2.26 ms.
+- **Time:** two GPUs give no gain at this size. The step takes 2.39 ms against 2.26 ms. I did not time the parts of the step in this job. In DV3full the `Allreduce` takes 0.61 ms at width 128 (local batch 8192, V100).
 - **Memory control M2:** the live bytes do not grow in 10000 steps, on both groups.
 - The replicas of the weights stay equal (the check `check_replicas` ran at the end of every group without error).
 
