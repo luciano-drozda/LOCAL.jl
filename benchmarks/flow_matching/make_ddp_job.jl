@@ -12,6 +12,7 @@
 # Input fields (all optional): phases, widths (list of n_h), nb_local (weak, default 8192), nb_strong (global batch of the strong mode, default 32768), block (steps of one block, default 500),
 #   rounds (default 10), leak_steps (default 200), check_nh (default 128), check_nb_local (default 2048).
 # The job prints one JSON line on rank 0 only. Do not wrap the payload with wrap_clean_ld.py: the multi-node templates start mpirun and the wrapper would start a child Julia for each rank.
+# Add clean_ld=1 on the V100 nodes (the job path holds the system cuBLAS of hpc_sdk, which fails on a V100 in the adjoint).
 # Run: julia make_ddp_job.jl OUT.json TOPOLOGY [key=value ...]     (for example: julia make_ddp_job.jl SM.json multi_node_multi_gpu phases=check,mem widths=128 block=100 rounds=2)
 using Base64
 include(joinpath(@__DIR__, "..", "..", "src", "STADE.jl"))
@@ -301,6 +302,20 @@ catch e
     exit(1)
 end
 """
+if get(kv, "clean_ld", 0) == 1
+    # Run again with a library path without the system cuBLAS (the job path of the V100 nodes holds hpc_sdk math_libs, see ../contraction_gate/results/PF21.json). The new image has the same process, so mpirun still sees one rank. The MPI libraries stay on the path.
+    ldfix = raw"""
+if get(ENV, "STADE_LD_CLEAN", "") != "1"
+    keep(p) = occursin(r"comm_libs|hpcx|ompi|ucx|hdf5|nccl", p) || !occursin(r"hpc_sdk|nvidia|cuda", p)
+    ENV["LD_LIBRARY_PATH"] = join(filter(keep, split(get(ENV, "LD_LIBRARY_PATH", ""), ':')), ':')
+    ENV["STADE_LD_CLEAN"] = "1"
+    argv = String[Base.julia_cmd().exec..., "--startup-file=no", "--project=" * Base.active_project(), PROGRAM_FILE, ARGS...]
+    ccall(:execv, Cint, (Cstring, Ptr{Cstring}), argv[1], [argv; C_NULL])
+    error("execv failed")
+end
+"""
+    driver = ldfix * driver
+end
 script = driver
 open(out, "w") do io; JSON3.write(io, Dict("input" => merge(Dict{String,Any}("_script" => script, "_topology" => topology), kv))); end
 println(out, " ", filesize(out), " bytes; roles: ", length(roles))
