@@ -747,6 +747,8 @@ Method: `make_reactant_job.jl` with `bisect=...`. It copies an environment and r
 - CUDA.jl 6.4.1 recovers a part of it. With the new pair, it gives 39.8 ms against 58.5 ms for CUDA.jl 6.3.1. With the old pair, the CUDA.jl version has no visible effect (31.0 and 31.1 ms).
 - GPUCompiler and the backend cannot move alone. GPUCompiler 2.5.2 calls the backend as the tool `llc`. GPUCompiler 2.10.1 loads it as the library `libnvptx`. I did not separate the effect of the two.
 - I did not find which kernel or which generated instructions cause the time difference.
+- Pkg does not accept GPUCompiler 2.5.2 in the current environment (job PIN1, on a copy, `PIN1.json`). The registry gives these GPUCompiler bounds: CUDACore 6.4.1 needs 2.9.0 or newer, Enzyme 0.13.220 excludes 2.5.2, Reactant 0.2.320 needs 2.9 to 2.10 (or an old 1.x). The row "current with the old GPUCompiler and backend" is therefore an unsupported combination.
+- GPUCompiler 2.9.0 already needs NVPTX_LLVM_Backend_jll 23 and loads `libnvptx`, as 2.10.1 does. I did not measure its speed.
 - BS1 used the resolver and isolated nothing: it upgraded the whole GPU stack in two variants, and three variants failed on a version string.
 
 ### Time on the V100 (ms)
