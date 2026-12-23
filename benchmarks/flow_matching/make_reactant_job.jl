@@ -4,14 +4,14 @@
 # R computes the gradient of the weights only. STADE also gives the adjoint of x0, x1, tt and freq. Both compute the features (sin, cos, interpolation) inside the timed call.
 # One process runs one variant on one size. The order in round 2 is reversed. The STADE process of round 1 saves its gradient. The R process compares with it.
 # The R process runs without LD_LIBRARY_PATH (system libcurl and CUDA libraries stay out) and with XLA preallocation off, so that the allocator statistics show the real use.
-# Run: julia make_reactant_job.jl OUT.json [sizes=512:16,8192:128] [calls=30] [topology=gpu_v100] [envab=1]. Wrap the payload with ../contraction_gate/wrap_clean_ld.py.
+# Run: julia make_reactant_job.jl OUT.json [sizes=512:16,8192:128] [calls=30] [topology=gpu_v100] [envab=1] [bisect=new:PKG/old:PKG] [budget_min=100]. Wrap the payload with ../contraction_gate/wrap_clean_ld.py.
 include(joinpath(@__DIR__, "..", "..", "src", "STADE.jl"))
 using JSON3
 out = ARGS[1]
 kv = Dict{String,Any}()
 for a in ARGS[2:end]
     k, v = split(a, "="; limit = 2)
-    kv[k] = k == "sizes" ? String.(split(v, ",")) : (k == "topology" ? String(v) : parse(Int, v))
+    kv[k] = k == "sizes" ? String.(split(v, ",")) : (k in ("topology", "bisect") ? String(v) : parse(Int, v))
 end
 topology = pop!(kv, "topology", "gpu_v100")
 tmp = mktempdir()
@@ -76,7 +76,7 @@ function run(nb, n_h, n_f, calls, ref, save)
     GC.gc(); CUDA.reclaim()
     base = CUDA.used_memory()
     a = CUDA.@allocated(gradient!())
-    return Dict("time" => t, "time_call" => tc, "first_call_s" => first_call, "mem" => Dict("base_mb" => base / 1e6, "alloc_one_call_mb" => a / 1e6, "peak_bound_mb" => (base + a) / 1e6), "driver" => string(CUDA.driver_version()), "gpu" => CUDA.name(CUDA.device()), "host" => gethostname(), "cuda_jl" => string(pkgversion(CUDA)), "cuda_runtime" => string(CUDA.runtime_version()))
+    return Dict("time" => t, "time_call" => tc, "first_call_s" => first_call, "mem" => Dict("base_mb" => base / 1e6, "alloc_one_call_mb" => a / 1e6, "peak_bound_mb" => (base + a) / 1e6), "driver" => string(CUDA.driver_version()), "gpu" => CUDA.name(CUDA.device()), "host" => gethostname(), "cuda_jl" => string(pkgversion(CUDA)), "loaded" => Dict(string(k.name) => string(pkgversion(m)) for (k, m) in Base.loaded_modules if k.name in ("CUDA", "CUDACore", "GPUCompiler", "LLVM", "NVPTX_LLVM_Backend_jll", "CUDA_Compiler_jll", "CUDA_Runtime_jll", "CUDA_Driver_jll", "cuBLAS")), "cuda_runtime" => string(CUDA.runtime_version()))
 end
 c = JSON3.read(ARGS[1])
 rec = try
@@ -144,7 +144,7 @@ println("CHILD ", JSON3.write(rec))
 """
 
 outer = raw"""
-using JSON3, Pkg
+using JSON3, Pkg, TOML
 cfg = JSON3.read(ARGS[1])
 getc(k, d) = haskey(cfg, k) ? cfg[k] : d
 sizes = [Tuple(parse.(Int, split(String(s), ':'))) for s in getc(:sizes, ["512:16"])]
@@ -154,6 +154,67 @@ src = Dict("STADE" => raw\"\"\"__STADE__\"\"\", "R" => raw\"\"\"__REACT__\"\"\")
 for (k, s) in src; write(joinpath(dir, "child_$k.jl"), s); end
 res = Dict{String,Any}("stade_version" => "__VERSION__", "julia" => string(VERSION), "runs" => Any[])
 res["versions"] = Dict(string(v.name) => string(v.version) for (_, v) in Pkg.dependencies() if v.name in ("Reactant", "Reactant_jll", "Enzyme", "CUDA"))
+# bisect = "new:PKG/old:PKG+PKG2": STADE under the old environment, under the current one, and under swapped copies. "new:PKG" is a copy of the current environment with the
+# manifest entry of PKG taken from the old one. "old:PKG" is the reverse. The resolver is not used, so one package moves alone (it can fail to load, and that is recorded).
+# Each copy has its own temporary depot for new caches. The environments and the depot of the user stay unchanged.
+if !isempty(String(getc(:bisect, "")))
+    cur = dirname(Base.active_project())
+    deadline = time() + 60 * Int(getc(:budget_min, 100))
+    files = Dict("new" => ("Project.toml", "Manifest.toml"), "old" => ("Project.toml.bak_before_enzyme_reactant", "Manifest.toml.bak_before_enzyme_reactant"))
+    manifest(base) = TOML.parsefile(joinpath(cur, files[base][2]))
+    specs = String.(split(String(getc(:bisect, "")), '/'))
+    envnames = vcat("old", "new", specs)
+    envs = Dict{String,String}(); runenvs = Dict{String,Dict{String,String}}(); res["envs"] = Dict{String,Any}()
+    for (i, name) in enumerate(envnames)
+        info = Dict{String,Any}()
+        base, pkgs = occursin(':', name) ? (String(split(name, ':')[1]), String.(split(split(name, ':')[2], '+'))) : (name, String[])
+        d = joinpath(dir, "env_$i"); mkpath(d)
+        cp(joinpath(cur, files[base][1]), joinpath(d, "Project.toml"))
+        cp(joinpath(cur, "LocalPreferences.toml"), joinpath(d, "LocalPreferences.toml"))
+        m = manifest(base); other = manifest(base == "new" ? "old" : "new")
+        for n in pkgs
+            info["swap " * n] = [get(m["deps"][n][1], "version", ""), get(other["deps"][n][1], "version", "")]
+            m["deps"][n] = other["deps"][n]
+        end
+        open(joinpath(d, "Manifest.toml"), "w") do io; TOML.print(io, m); end
+        depot = joinpath(dir, "depot_$i"); mkpath(depot)
+        env = copy(ENV); env["JULIA_DEPOT_PATH"] = join(vcat(depot, DEPOT_PATH), ':'); env["JULIA_PKG_PRECOMPILE_AUTO"] = "0"
+        pre = copy(env); delete!(pre, "LD_LIBRARY_PATH"); delete!(pre, "LD_PRELOAD")
+        e = joinpath(dir, "pkg.err")
+        ok = false
+        info["precompile_s"] = @elapsed begin
+            p = run(pipeline(ignorestatus(setenv(`$(Base.julia_cmd()) --startup-file=no --project=$d -e "using CUDA, JSON3, Random, Statistics, Serialization"`, pre)); stdout = e, stderr = e, append = false))
+            ok = p.exitcode == 0
+        end
+        if ok
+            envs[name] = d; runenvs[name] = env
+        else
+            t = read(e, String); info["error"] = first(t, min(length(t), 900))
+        end
+        res["envs"][name] = info
+        println(stderr, "[bisect] env ", name, " ok=", ok)
+    end
+    ready = filter(n -> haskey(envs, n), envnames)
+    for rnd in 1:2, (nb, n_h) in sizes, name in (rnd == 1 ? ready : reverse(ready))
+        time() > deadline && continue
+        cc = JSON3.write(Dict("nb" => nb, "n_h" => n_h, "n_f" => n_f, "calls" => calls, "ref" => joinpath(dir, "ref.bin"), "save" => false))
+        o = joinpath(dir, "o"); e = joinpath(dir, "e")
+        p = run(pipeline(ignorestatus(setenv(`$(Base.julia_cmd()) --startup-file=no --project=$(envs[name]) $(joinpath(dir, "child_STADE.jl")) $cc`, runenvs[name])); stdout = o, stderr = e))
+        lines = filter(l -> startswith(l, "CHILD "), split(read(o, String), '\n'))
+        r = Dict{String,Any}("size" => "$nb:$n_h", "variant" => name, "round" => rnd, "exit_code" => p.exitcode)
+        if isempty(lines)
+            t = read(e, String); r["error"] = "no result line. stderr tail: " * last(t, min(length(t), 1500))
+        else
+            r["result"] = JSON3.read(lines[end][7:end])
+        end
+        push!(res["runs"], r)
+        println(stderr, "[bisect] ", nb, ":", n_h, " round ", rnd, " ", name, " exit ", p.exitcode)
+    end
+    res["skipped_for_time"] = 2 * length(sizes) * length(ready) - length(res["runs"])
+    rm(dir; recursive = true, force = true)
+    println(JSON3.write(res))
+    exit()
+end
 # envab = 1: no Reactant. STADE runs under the current environment and under a copy of the environment from before the Enzyme and Reactant install (the .bak files).
 envab = Int(getc(:envab, 0)) == 1
 oldenv = joinpath(dir, "oldenv")

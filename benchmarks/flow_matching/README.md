@@ -724,7 +724,30 @@ The install of Enzyme and Reactant upgraded 126 packages of the global environme
 | 65536:256 | 22.54 | 25.78 | 1.14 |
 | 262144:128 | 31.08 | 39.79 | 1.28 |
 
-The old environment gives the times of S0full within 4 % at four sizes. At 8192:128 it gives 2.04 and 2.15 ms, near the JX4 value and above the S0full value (1.92 ms). I did not find which package causes the slowdown. Earlier STADE results come from the old environment. New STADE results from the global environment are not comparable with them.
+The old environment gives the times of S0full within 4 % at four sizes. At 8192:128 it gives 2.04 and 2.15 ms, near the JX4 value and above the S0full value (1.92 ms). The next part shows which packages cause the slowdown. Earlier STADE results come from the old environment. New STADE results from the global environment are not comparable with them.
+
+### Which packages cause the slowdown (BS1 to BS3)
+
+Cause: the update of GPUCompiler (2.5.2 to 2.10.1) together with NVPTX_LLVM_Backend_jll (22.1.7 to 23.1.2).
+
+Method: `make_reactant_job.jl` with `bisect=...`. It copies an environment and replaces single entries of the manifest with the entries of the other environment. This does not use the resolver, so it does not check compatibility bounds. Each copy has its own temporary depot. The environments of the user stay unchanged. Size 262144:128, STADE adjoint, call only, V100, mean of two medians.
+
+| Environment | CUDA.jl | GPUCompiler and NVPTX backend | ms |
+|---|---|---|---|
+| old | 6.3.1 | old | 31.1 |
+| current | 6.4.1 | new | 39.8 |
+| current with the old GPUCompiler and backend | 6.4.1 | old | 31.0 |
+| old with the new GPUCompiler and backend | 6.3.1 | new | 59.6 |
+| old with the new GPUCompiler, backend, GPUToolbox and LLVM | 6.3.1 | new | 58.8 |
+| current with the old CUDA.jl packages | 6.3.1 | new | 58.5 |
+| current with the old CUDA_Runtime_jll (BS2) | 6.4.1 | new | 39.8 |
+| current with the old CUDA_Compiler_jll (BS2) | 6.4.1 | new | 39.8 |
+
+- The new compiler pair causes the slowdown in both CUDA.jl versions.
+- CUDA.jl 6.4.1 recovers a part of it. With the new pair, it gives 39.8 ms against 58.5 ms for CUDA.jl 6.3.1. With the old pair, the CUDA.jl version has no visible effect (31.0 and 31.1 ms).
+- GPUCompiler and the backend cannot move alone. GPUCompiler 2.5.2 calls the backend as the tool `llc`. GPUCompiler 2.10.1 loads it as the library `libnvptx`. I did not separate the effect of the two.
+- I did not find which kernel or which generated instructions cause the time difference.
+- BS1 used the resolver and isolated nothing: it upgraded the whole GPU stack in two variants, and three variants failed on a version string.
 
 ### Time on the V100 (ms)
 
