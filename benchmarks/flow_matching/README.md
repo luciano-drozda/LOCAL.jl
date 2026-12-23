@@ -744,12 +744,45 @@ Method: `make_reactant_job.jl` with `bisect=...`. It copies an environment and r
 | current with the old CUDA_Compiler_jll (BS2) | 6.4.1 | new | 39.8 |
 
 - The new compiler pair causes the slowdown in both CUDA.jl versions.
-- CUDA.jl 6.4.1 recovers a part of it. With the new pair, it gives 39.8 ms against 58.5 ms for CUDA.jl 6.3.1. With the old pair, the CUDA.jl version has no visible effect (31.0 and 31.1 ms).
+- CUDA.jl 6.4.1 recovers a part of it (probable reason in the next subsection). With the new pair, it gives 39.8 ms against 58.5 ms for CUDA.jl 6.3.1. With the old pair, the CUDA.jl version has no visible effect (31.0 and 31.1 ms).
 - GPUCompiler and the backend cannot move alone. GPUCompiler 2.5.2 calls the backend as the tool `llc`. GPUCompiler 2.10.1 loads it as the library `libnvptx`. I did not separate the effect of the two.
-- I did not find which kernel or which generated instructions cause the time difference.
+- The next subsection shows the slow kernels and the instructions that cause the time difference.
 - Pkg does not accept GPUCompiler 2.5.2 in the current environment (job PIN1, on a copy, `PIN1.json`). The registry gives these GPUCompiler bounds: CUDACore 6.4.1 needs 2.9.0 or newer, Enzyme 0.13.220 excludes 2.5.2, Reactant 0.2.320 needs 2.9 to 2.10 (or an old 1.x). The row "current with the old GPUCompiler and backend" is therefore an unsupported combination.
 - GPUCompiler 2.9.0 already needs NVPTX_LLVM_Backend_jll 23 and loads `libnvptx`, as 2.10.1 does. I did not measure its speed.
 - BS1 used the resolver and isolated nothing: it upgraded the whole GPU stack in two variants, and three variants failed on a version string.
+
+### The slow kernels and the cause (KS1 to KS3)
+
+Cause: the new NVPTX backend keeps the memory ordering of the atomics. The old backend removed it.
+
+`CUDA.@atomic` in CUDA.jl 6.3.1 and 6.4.1 writes `atomicrmw fadd ... acq_rel` in the LLVM IR. Both environments give the same ordering in the IR. The PTX is different:
+
+| Target memory | PTX with the old backend | PTX with the new backend |
+|---|---|---|
+| global | `atom.global.add.f64` (relaxed) | `atom.acq_rel.gpu.global.add.f64` |
+| shared | `atom.shared.add.f64` (relaxed) | `atom.acq_rel.gpu.shared.add.f64` |
+
+On the V100, an `acq_rel` atomic adds memory barriers. The STADE accumulations do not need them. The job builder is `make_kernel_job.jl`. The results are in `KS1.json` to `KS3.json`.
+
+Device time per kernel, size 262144:128, V100, ms per call:
+
+| Kernel | Old | Current | Current, old compiler pair | Current, relaxed atomics | CUDA.jl 6.6.0 |
+|---|---|---|---|---|---|
+| `6_p` (output layer and loss, reverse) | 5.62 | 12.87 | 5.64 | 5.68 | 5.71 |
+| `7_a_p` (third hidden layer, reverse) | 2.93 | 3.50 | 2.93 | 2.92 | 2.92 |
+| `9_a_p` (first hidden layer, reverse) | 2.28 | 2.52 | 2.27 | 2.27 | 2.29 |
+| `8_a_p` (second hidden layer, reverse) | 2.29 | 2.53 | 2.29 | 2.29 | 2.29 |
+| `10_p` (frequencies, reverse) | 0.43 | 0.78 | 0.43 | 0.43 | 0.43 |
+| All cuBLAS matrix products | 14.1 | 14.1 | 14.1 | 14.1 | 14.1 |
+| Call (median) | 31.2 | 39.8 | 31.1 | 31.3 | 31.2 |
+
+- Kernel `6_p` gives 7.2 ms of the 8.6 ms difference. Each of its 524288 iterations does 128 atomic adds into shared memory.
+- The test of the cause (KS2) replaces each `CUDA.@atomic` of the generated code with an `atomicrmw` that has `monotonic` ordering. Nothing else changes. The call goes from 39.8 to 31.3 ms. The gradient differs by less than 6e-16 (relative).
+- CUDA.jl 6.6.0 (KS3) uses the same NVPTX backend as the current environment and gives 31.2 ms. Its atomics are relaxed. CUDA.jl made this change in version 6.5.0 (pull request 3350 of JuliaGPU/CUDA.jl). The job used a new temporary environment without Enzyme and Reactant.
+- The current environment cannot take CUDA.jl 6.5.0 or newer with Reactant. CUDACore 6.5.0 needs GPUCompiler 2.18 or newer. Reactant 0.2.322, the newest version in the registry on 2026-12-23, accepts no GPUCompiler above 2.10 in the 2.x series.
+- The registers and the local memory of the kernels change little between the environments. They do not explain the difference.
+- The old CUDA.jl IR has no scope on the atomics, which means system scope. The new IR has `syncscope("device")`. This probably explains the 59 ms of "old with the new GPUCompiler and backend". I did not dump the PTX of that combination.
+- The times of STADE in the current environment in this README include this cost. The comparison with Reactant stays with the old environment.
 
 ### Time on the V100 (ms)
 

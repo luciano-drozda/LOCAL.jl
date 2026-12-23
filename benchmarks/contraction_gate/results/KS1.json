@@ -1,0 +1,889 @@
+{
+ "julia": "1.11.9",
+ "variants": [
+  {
+   "variant": "old",
+   "versions": {
+    "CUDA": "6.3.1",
+    "GPUCompiler": "2.5.2",
+    "LLVM": "9.13.1",
+    "GPUArrays": "11.5.14",
+    "NVPTX_LLVM_Backend_jll": "22.1.7+1"
+   },
+   "exit_code": 0,
+   "result": {
+    "driver": "12.4.0",
+    "device": "Tesla V100-PCIE-16GB",
+    "attributes": {
+     "cuda_kernel_fm_loss_b_8_a_p!_15.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_8_a_p_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_S1_S2_",
+      "ptx_lines": 6130,
+      "regs": 48,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_1!_1.asm": {
+      "entry": "_Z24cuda_kernel_fm_loss_b_1_5Int6413CuDeviceArrayI7Float64Li1ELi1EES_S2_S2_S2_",
+      "ptx_lines": 980,
+      "regs": 18,
+      "local_bytes": 0
+     },
+     "cuda_kernel_fm_loss_b_9_t1!_17.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_9_t1_13CuDeviceArrayI7Float64Li1ELi1EES1_5Int64S1_S1_S1_S2_S2_S1_S1_S1_",
+      "ptx_lines": 8619,
+      "regs": 102,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_11!_21.asm": {
+      "entry": "_Z25cuda_kernel_fm_loss_b_11_5Int6413CuDeviceArrayI7Float64Li1ELi1EES_S2_S2_S2_S2_S2_S2_",
+      "ptx_lines": 3587,
+      "regs": 23,
+      "local_bytes": 0
+     },
+     "cuda_kernel_fm_loss_b_4_fa!_4.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_4_fa_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_5Int64S2_S1_S1_",
+      "ptx_lines": 4426,
+      "regs": 32,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_7_t2!_9.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_7_t2_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 8506,
+      "regs": 96,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_2!_2.asm": {
+      "entry": "_Z24cuda_kernel_fm_loss_b_2_5Int6413CuDeviceArrayI7Float64Li1ELi1EES2_S_S_S2_",
+      "ptx_lines": 4675,
+      "regs": 34,
+      "local_bytes": 48
+     },
+     "cuda_kernel_fm_loss_b_9_f_t!_16.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_9_f_t_13CuDeviceArrayI7Float64Li1ELi1EES1_5Int64S1_S1_S1_S2_S2_S1_S1_S1_",
+      "ptx_lines": 8203,
+      "regs": 112,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_9_t2!_18.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_9_t2_13CuDeviceArrayI7Float64Li1ELi1EES1_5Int64S1_S1_S1_S2_S2_S1_S1_S1_",
+      "ptx_lines": 8526,
+      "regs": 132,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_7_f_t!_7.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_7_f_t_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 8157,
+      "regs": 116,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_9_a_p!_19.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_9_a_p_13CuDeviceArrayI7Float64Li1ELi1EES1_5Int64S1_S1_S1_S2_S2_S1_S1_S1_S1_S2_",
+      "ptx_lines": 6131,
+      "regs": 48,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_8_f_t!_12.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_8_f_t_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 8157,
+      "regs": 116,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_10_p!_20.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_10_p_5Int6413CuDeviceArrayI7Float64Li1ELi1EES2_S2_S_S_S2_S2_S_",
+      "ptx_lines": 8052,
+      "regs": 67,
+      "local_bytes": 48
+     },
+     "cuda_kernel_fm_loss_b_8_t1!_13.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_8_t1_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 8571,
+      "regs": 96,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_6_p!_6.asm": {
+      "entry": "_Z26cuda_kernel_fm_loss_b_6_p_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_S1_5Int64S2_S0_S1_S1_S1_S1_S1_S1_S1_S2_S2_",
+      "ptx_lines": 9946,
+      "regs": 70,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_8_t2!_14.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_8_t2_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 8506,
+      "regs": 96,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_7_a_p!_11.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_7_a_p_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_S1_S2_",
+      "ptx_lines": 6101,
+      "regs": 46,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_5_fa!_5.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_5_fa_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_5Int64S2_S1_S1_",
+      "ptx_lines": 4412,
+      "regs": 32,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_7_t1!_8.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_7_t1_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 8571,
+      "regs": 96,
+      "local_bytes": 32
+     },
+     "gpu_fill_kernel!_10.asm": {
+      "entry": "_Z16gpu_fill_kernel_16CompilerMetadataI11DynamicSize12DynamicCheckv16CartesianIndicesILi1E5TupleI5OneToI5Int64EEE7NDRangeILi1ES0_S0_S8_S8_EE13CuDeviceArrayI7Float64Li1ELi1EESD_",
+      "ptx_lines": 941,
+      "regs": 18,
+      "local_bytes": 0
+     },
+     "cuda_kernel_fm_loss_b_3_fa!_3.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_3_fa_13CuDeviceArrayI7Float64Li1ELi1EE5Int64S1_S1_S2_S2_S1_S1_",
+      "ptx_lines": 4427,
+      "regs": 32,
+      "local_bytes": 32
+     }
+    },
+    "runtime": "12.4.0",
+    "kernels": [
+     {
+      "name": "void scal_kernel<double, double, 1, false, 6, 4, 4, 4>(cublasTransposeParams<double>, double const*, double*, double const*)",
+      "calls_per_run": 6,
+      "grid": "CuDim3(0x00000001, 0x00000008, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.10471343994140625
+     },
+     {
+      "name": "void dgemm_largek<false, true, 5, 5, 4, 4, 4, 32>(double*, double const*, double const*, int, int, int, int, int, int, double const*, double const*, double, double, int, int, int*, int*)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00000001, 0x00000004, 0x00000050)",
+      "block": "CuDim3(0x00000010, 0x00000010, 0x00000001)",
+      "ms_per_run": 0.7142066955566406
+     },
+     {
+      "name": "void dgemm_largek<false, false, 5, 5, 4, 4, 4, 32>(double*, double const*, double const*, int, int, int, int, int, int, double const*, double const*, double, double, int, int, int*, int*)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00000001, 0x00002000, 0x00000002)",
+      "block": "CuDim3(0x00000010, 0x00000010, 0x00000001)",
+      "ms_per_run": 0.6915569305419922
+     },
+     {
+      "name": "volta_dgemm_128x64_nt",
+      "calls_per_run": 2,
+      "grid": "CuDim3(0x00000001, 0x00000002, 0x00000028)",
+      "block": "CuDim3(0x00000080, 0x00000001, 0x00000001)",
+      "ms_per_run": 2.8304576873779297
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_5_fa_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00020000, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.6729602813720703
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_6_p_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, Float64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00000800, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 5.621576309204102
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_11_(Int64, CuDeviceArray<Float64, 1, 1>, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00000800, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.109100341796875
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_2_(Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00002000, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.11162757873535156
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_9_a_p_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00001400, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 2.2767066955566406
+     },
+     {
+      "name": "gpu_fill_kernel_(CompilerMetadata<DynamicSize, DynamicCheck, void, CartesianIndices<1, Tuple<OneTo<Int64>>>, NDRange<1, DynamicSize, DynamicSize, CartesianIndices<1, Tuple<OneTo<Int64>>>, CartesianIndices<1, Tuple<OneTo<Int64>>>>>, CuDeviceArray<Float64, 1, 1>, Float64)",
+      "calls_per_run": 3,
+      "grid": "CuDim3(0x00008000, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000400, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.9024143218994141
+     },
+     {
+      "name": "volta_dgemm_128x64_nn",
+      "calls_per_run": 2,
+      "grid": "CuDim3(0x00000001, 0x00001000, 0x00000001)",
+      "block": "CuDim3(0x00000080, 0x00000001, 0x00000001)",
+      "ms_per_run": 2.935504913330078
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_10_p_(Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00001400, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.4321098327636719
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_4_fa_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00020000, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.6738662719726562
+     },
+     {
+      "name": "[copy device to pageable memory]",
+      "calls_per_run": 1,
+      "grid": "missing",
+      "block": "missing",
+      "ms_per_run": 0.0019073486328125
+     },
+     {
+      "name": "[set device memory]",
+      "calls_per_run": 4,
+      "grid": "missing",
+      "block": "missing",
+      "ms_per_run": 0.003719329833984375
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_1_(Int64, CuDeviceArray<Float64, 1, 1>, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00000800, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.06556510925292969
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_7_a_p_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00001400, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 2.9348373413085938
+     },
+     {
+      "name": "[copy pageable to device memory]",
+      "calls_per_run": 25.2,
+      "grid": "missing",
+      "block": "missing",
+      "ms_per_run": 0.01926422119140625
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_8_a_p_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00001400, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 2.2881031036376953
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_3_fa_(CuDeviceArray<Float64, 1, 1>, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00020000, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.673675537109375
+     },
+     {
+      "name": "volta_dgemm_128x64_tn",
+      "calls_per_run": 6,
+      "grid": "CuDim3(0x00000001, 0x00001000, 0x00000001)",
+      "block": "CuDim3(0x00000080, 0x00000001, 0x00000001)",
+      "ms_per_run": 6.930303573608398
+     }
+    ],
+    "call_ms": 31.154419
+   }
+  },
+  {
+   "variant": "new",
+   "versions": {
+    "CUDA": "6.4.1",
+    "GPUCompiler": "2.10.1",
+    "LLVM": "9.13.2",
+    "GPUArrays": "11.5.16",
+    "NVPTX_LLVM_Backend_jll": "23.1.2+5"
+   },
+   "exit_code": 0,
+   "result": {
+    "driver": "12.4.0",
+    "device": "Tesla V100-PCIE-16GB",
+    "attributes": {
+     "cuda_kernel_fm_loss_b_8_a_p!_15.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_8_a_p_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_S1_S2_",
+      "ptx_lines": 7349,
+      "regs": 48,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_1!_1.asm": {
+      "entry": "_Z24cuda_kernel_fm_loss_b_1_5Int6413CuDeviceArrayI7Float64Li1ELi1EES_S2_S2_S2_",
+      "ptx_lines": 1290,
+      "regs": 18,
+      "local_bytes": 0
+     },
+     "cuda_kernel_fm_loss_b_9_t1!_17.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_9_t1_13CuDeviceArrayI7Float64Li1ELi1EES1_5Int64S1_S1_S1_S2_S2_S1_S1_S1_",
+      "ptx_lines": 10115,
+      "regs": 100,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_11!_21.asm": {
+      "entry": "_Z25cuda_kernel_fm_loss_b_11_5Int6413CuDeviceArrayI7Float64Li1ELi1EES_S2_S2_S2_S2_S2_S2_",
+      "ptx_lines": 4540,
+      "regs": 23,
+      "local_bytes": 0
+     },
+     "cuda_kernel_fm_loss_b_4_fa!_4.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_4_fa_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_5Int64S2_S1_S1_",
+      "ptx_lines": 5260,
+      "regs": 30,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_7_t2!_9.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_7_t2_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 10015,
+      "regs": 96,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_2!_2.asm": {
+      "entry": "_Z24cuda_kernel_fm_loss_b_2_5Int6413CuDeviceArrayI7Float64Li1ELi1EES2_S_S_S2_",
+      "ptx_lines": 5508,
+      "regs": 32,
+      "local_bytes": 48
+     },
+     "cuda_kernel_fm_loss_b_9_f_t!_16.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_9_f_t_13CuDeviceArrayI7Float64Li1ELi1EES1_5Int64S1_S1_S1_S2_S2_S1_S1_S1_",
+      "ptx_lines": 9362,
+      "regs": 104,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_9_t2!_18.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_9_t2_13CuDeviceArrayI7Float64Li1ELi1EES1_5Int64S1_S1_S1_S2_S2_S1_S1_S1_",
+      "ptx_lines": 10040,
+      "regs": 132,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_7_f_t!_7.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_7_f_t_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 9307,
+      "regs": 96,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_9_a_p!_19.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_9_a_p_13CuDeviceArrayI7Float64Li1ELi1EES1_5Int64S1_S1_S1_S2_S2_S1_S1_S1_S1_S2_",
+      "ptx_lines": 7350,
+      "regs": 48,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_8_f_t!_12.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_8_f_t_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 9307,
+      "regs": 96,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_10_p!_20.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_10_p_5Int6413CuDeviceArrayI7Float64Li1ELi1EES2_S2_S_S_S2_S2_S_",
+      "ptx_lines": 9677,
+      "regs": 70,
+      "local_bytes": 48
+     },
+     "cuda_kernel_fm_loss_b_8_t1!_13.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_8_t1_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 10093,
+      "regs": 96,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_6_p!_6.asm": {
+      "entry": "_Z26cuda_kernel_fm_loss_b_6_p_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_S1_5Int64S2_S0_S1_S1_S1_S1_S1_S1_S1_S2_S2_",
+      "ptx_lines": 11910,
+      "regs": 74,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_8_t2!_14.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_8_t2_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 10015,
+      "regs": 96,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_7_a_p!_11.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_7_a_p_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_S1_S2_",
+      "ptx_lines": 7314,
+      "regs": 43,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_5_fa!_5.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_5_fa_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_5Int64S2_S1_S1_",
+      "ptx_lines": 5240,
+      "regs": 30,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_7_t1!_8.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_7_t1_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 10093,
+      "regs": 96,
+      "local_bytes": 32
+     },
+     "gpu_fill_kernel!_10.asm": {
+      "entry": "_Z16gpu_fill_kernel_16CompilerMetadataI11DynamicSize12DynamicCheckv16CartesianIndicesILi1E5TupleI5OneToI5Int64EEE7NDRangeILi1ES0_S0_S8_S8_EE13CuDeviceArrayI7Float64Li1ELi1EESD_",
+      "ptx_lines": 1257,
+      "regs": 18,
+      "local_bytes": 0
+     },
+     "cuda_kernel_fm_loss_b_3_fa!_3.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_3_fa_13CuDeviceArrayI7Float64Li1ELi1EE5Int64S1_S1_S2_S2_S1_S1_",
+      "ptx_lines": 5261,
+      "regs": 30,
+      "local_bytes": 32
+     }
+    },
+    "runtime": "12.4.0",
+    "kernels": [
+     {
+      "name": "void scal_kernel<double, double, 1, false, 6, 4, 4, 4>(cublasTransposeParams<double>, double const*, double*, double const*)",
+      "calls_per_run": 6,
+      "grid": "CuDim3(0x00000001, 0x00000008, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.10504722595214844
+     },
+     {
+      "name": "void dgemm_largek<false, true, 5, 5, 4, 4, 4, 32>(double*, double const*, double const*, int, int, int, int, int, int, double const*, double const*, double, double, int, int, int*, int*)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00000001, 0x00000004, 0x00000050)",
+      "block": "CuDim3(0x00000010, 0x00000010, 0x00000001)",
+      "ms_per_run": 0.7138729095458984
+     },
+     {
+      "name": "void dgemm_largek<false, false, 5, 5, 4, 4, 4, 32>(double*, double const*, double const*, int, int, int, int, int, int, double const*, double const*, double, double, int, int, int*, int*)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00000001, 0x00002000, 0x00000002)",
+      "block": "CuDim3(0x00000010, 0x00000010, 0x00000001)",
+      "ms_per_run": 0.6928443908691406
+     },
+     {
+      "name": "volta_dgemm_128x64_nt",
+      "calls_per_run": 2,
+      "grid": "CuDim3(0x00000001, 0x00000002, 0x00000028)",
+      "block": "CuDim3(0x00000080, 0x00000001, 0x00000001)",
+      "ms_per_run": 2.829122543334961
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_5_fa_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00020000, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.6724357604980469
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_6_p_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, Float64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00000800, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 12.86783218383789
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_11_(Int64, CuDeviceArray<Float64, 1, 1>, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00000800, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.1285552978515625
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_2_(Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00002000, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.12431144714355469
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_9_a_p_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00001400, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 2.5367259979248047
+     },
+     {
+      "name": "gpu_fill_kernel_(CompilerMetadata<DynamicSize, DynamicCheck, void, CartesianIndices<1, Tuple<OneTo<Int64>>>, NDRange<1, DynamicSize, DynamicSize, CartesianIndices<1, Tuple<OneTo<Int64>>>, CartesianIndices<1, Tuple<OneTo<Int64>>>>>, CuDeviceArray<Float64, 1, 1>, Float64)",
+      "calls_per_run": 3,
+      "grid": "CuDim3(0x00008000, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000400, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.9026527404785156
+     },
+     {
+      "name": "volta_dgemm_128x64_nn",
+      "calls_per_run": 2,
+      "grid": "CuDim3(0x00000001, 0x00001000, 0x00000001)",
+      "block": "CuDim3(0x00000080, 0x00000001, 0x00000001)",
+      "ms_per_run": 2.9349327087402344
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_10_p_(Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00001400, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.7746696472167969
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_4_fa_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00020000, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.6731986999511719
+     },
+     {
+      "name": "[copy device to pageable memory]",
+      "calls_per_run": 1,
+      "grid": "missing",
+      "block": "missing",
+      "ms_per_run": 0.00133514404296875
+     },
+     {
+      "name": "[set device memory]",
+      "calls_per_run": 4,
+      "grid": "missing",
+      "block": "missing",
+      "ms_per_run": 0.0035762786865234375
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_1_(Int64, CuDeviceArray<Float64, 1, 1>, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00000800, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.06570816040039062
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_7_a_p_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00001400, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 3.469562530517578
+     },
+     {
+      "name": "[copy pageable to device memory]",
+      "calls_per_run": 25.2,
+      "grid": "missing",
+      "block": "missing",
+      "ms_per_run": 0.017833709716796875
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_8_a_p_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00001400, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 2.499723434448242
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_3_fa_(CuDeviceArray<Float64, 1, 1>, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00020000, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.6731986999511719
+     },
+     {
+      "name": "volta_dgemm_128x64_tn",
+      "calls_per_run": 6,
+      "grid": "CuDim3(0x00000001, 0x00001000, 0x00000001)",
+      "block": "CuDim3(0x00000080, 0x00000001, 0x00000001)",
+      "ms_per_run": 6.947231292724609
+     }
+    ],
+    "call_ms": 39.7902655
+   }
+  },
+  {
+   "variant": "new:GPUCompiler+NVPTX_LLVM_Backend_jll",
+   "versions": {
+    "CUDA": "6.4.1",
+    "GPUCompiler": "2.5.2",
+    "LLVM": "9.13.2",
+    "GPUArrays": "11.5.16",
+    "NVPTX_LLVM_Backend_jll": "22.1.7+1"
+   },
+   "exit_code": 0,
+   "result": {
+    "driver": "12.4.0",
+    "device": "Tesla V100-PCIE-16GB",
+    "attributes": {
+     "cuda_kernel_fm_loss_b_8_a_p!_15.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_8_a_p_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_S1_S2_",
+      "ptx_lines": 6161,
+      "regs": 48,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_1!_1.asm": {
+      "entry": "_Z24cuda_kernel_fm_loss_b_1_5Int6413CuDeviceArrayI7Float64Li1ELi1EES_S2_S2_S2_",
+      "ptx_lines": 980,
+      "regs": 18,
+      "local_bytes": 0
+     },
+     "cuda_kernel_fm_loss_b_9_t1!_17.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_9_t1_13CuDeviceArrayI7Float64Li1ELi1EES1_5Int64S1_S1_S1_S2_S2_S1_S1_S1_",
+      "ptx_lines": 8748,
+      "regs": 102,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_11!_21.asm": {
+      "entry": "_Z25cuda_kernel_fm_loss_b_11_5Int6413CuDeviceArrayI7Float64Li1ELi1EES_S2_S2_S2_S2_S2_S2_",
+      "ptx_lines": 3615,
+      "regs": 23,
+      "local_bytes": 0
+     },
+     "cuda_kernel_fm_loss_b_4_fa!_4.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_4_fa_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_5Int64S2_S1_S1_",
+      "ptx_lines": 4443,
+      "regs": 32,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_7_t2!_9.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_7_t2_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 8635,
+      "regs": 96,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_2!_2.asm": {
+      "entry": "_Z24cuda_kernel_fm_loss_b_2_5Int6413CuDeviceArrayI7Float64Li1ELi1EES2_S_S_S2_",
+      "ptx_lines": 4692,
+      "regs": 34,
+      "local_bytes": 48
+     },
+     "cuda_kernel_fm_loss_b_9_f_t!_16.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_9_f_t_13CuDeviceArrayI7Float64Li1ELi1EES1_5Int64S1_S1_S1_S2_S2_S1_S1_S1_",
+      "ptx_lines": 8220,
+      "regs": 112,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_9_t2!_18.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_9_t2_13CuDeviceArrayI7Float64Li1ELi1EES1_5Int64S1_S1_S1_S2_S2_S1_S1_S1_",
+      "ptx_lines": 8655,
+      "regs": 132,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_7_f_t!_7.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_7_f_t_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 8174,
+      "regs": 116,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_9_a_p!_19.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_9_a_p_13CuDeviceArrayI7Float64Li1ELi1EES1_5Int64S1_S1_S1_S2_S2_S1_S1_S1_S1_S2_",
+      "ptx_lines": 6162,
+      "regs": 48,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_8_f_t!_12.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_8_f_t_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 8174,
+      "regs": 116,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_10_p!_20.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_10_p_5Int6413CuDeviceArrayI7Float64Li1ELi1EES2_S2_S_S_S2_S2_S_",
+      "ptx_lines": 8118,
+      "regs": 67,
+      "local_bytes": 48
+     },
+     "cuda_kernel_fm_loss_b_8_t1!_13.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_8_t1_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 8700,
+      "regs": 96,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_6_p!_6.asm": {
+      "entry": "_Z26cuda_kernel_fm_loss_b_6_p_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_S1_5Int64S2_S0_S1_S1_S1_S1_S1_S1_S1_S2_S2_",
+      "ptx_lines": 10033,
+      "regs": 70,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_8_t2!_14.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_8_t2_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 8635,
+      "regs": 96,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_7_a_p!_11.asm": {
+      "entry": "_Z28cuda_kernel_fm_loss_b_7_a_p_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_S1_S2_",
+      "ptx_lines": 6132,
+      "regs": 46,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_5_fa!_5.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_5_fa_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_5Int64S2_S1_S1_",
+      "ptx_lines": 4429,
+      "regs": 32,
+      "local_bytes": 32
+     },
+     "cuda_kernel_fm_loss_b_7_t1!_8.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_7_t1_13CuDeviceArrayI7Float64Li1ELi1EES1_S1_S1_S1_5Int64S2_S1_S1_S1_",
+      "ptx_lines": 8700,
+      "regs": 96,
+      "local_bytes": 32
+     },
+     "gpu_fill_kernel!_10.asm": {
+      "entry": "_Z16gpu_fill_kernel_16CompilerMetadataI11DynamicSize12DynamicCheckv16CartesianIndicesILi1E5TupleI5OneToI5Int64EEE7NDRangeILi1ES0_S0_S8_S8_EE13CuDeviceArrayI7Float64Li1ELi1EESD_",
+      "ptx_lines": 941,
+      "regs": 18,
+      "local_bytes": 0
+     },
+     "cuda_kernel_fm_loss_b_3_fa!_3.asm": {
+      "entry": "_Z27cuda_kernel_fm_loss_b_3_fa_13CuDeviceArrayI7Float64Li1ELi1EE5Int64S1_S1_S2_S2_S1_S1_",
+      "ptx_lines": 4444,
+      "regs": 32,
+      "local_bytes": 32
+     }
+    },
+    "runtime": "12.4.0",
+    "kernels": [
+     {
+      "name": "void scal_kernel<double, double, 1, false, 6, 4, 4, 4>(cublasTransposeParams<double>, double const*, double*, double const*)",
+      "calls_per_run": 6,
+      "grid": "CuDim3(0x00000001, 0x00000008, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.10395050048828125
+     },
+     {
+      "name": "void dgemm_largek<false, true, 5, 5, 4, 4, 4, 32>(double*, double const*, double const*, int, int, int, int, int, int, double const*, double const*, double, double, int, int, int*, int*)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00000001, 0x00000004, 0x00000050)",
+      "block": "CuDim3(0x00000010, 0x00000010, 0x00000001)",
+      "ms_per_run": 0.7135391235351562
+     },
+     {
+      "name": "void dgemm_largek<false, false, 5, 5, 4, 4, 4, 32>(double*, double const*, double const*, int, int, int, int, int, int, double const*, double const*, double, double, int, int, int*, int*)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00000001, 0x00002000, 0x00000002)",
+      "block": "CuDim3(0x00000010, 0x00000010, 0x00000001)",
+      "ms_per_run": 0.6920337677001953
+     },
+     {
+      "name": "volta_dgemm_128x64_nt",
+      "calls_per_run": 2,
+      "grid": "CuDim3(0x00000001, 0x00000002, 0x00000028)",
+      "block": "CuDim3(0x00000080, 0x00000001, 0x00000001)",
+      "ms_per_run": 2.827596664428711
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_5_fa_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00020000, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.6734848022460938
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_6_p_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, Float64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00000800, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 5.64122200012207
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_11_(Int64, CuDeviceArray<Float64, 1, 1>, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00000800, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.10929107666015625
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_2_(Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00002000, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.11157989501953125
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_9_a_p_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00001400, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 2.273845672607422
+     },
+     {
+      "name": "gpu_fill_kernel_(CompilerMetadata<DynamicSize, DynamicCheck, void, CartesianIndices<1, Tuple<OneTo<Int64>>>, NDRange<1, DynamicSize, DynamicSize, CartesianIndices<1, Tuple<OneTo<Int64>>>, CartesianIndices<1, Tuple<OneTo<Int64>>>>>, CuDeviceArray<Float64, 1, 1>, Float64)",
+      "calls_per_run": 3,
+      "grid": "CuDim3(0x00008000, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000400, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.9032726287841797
+     },
+     {
+      "name": "volta_dgemm_128x64_nn",
+      "calls_per_run": 2,
+      "grid": "CuDim3(0x00000001, 0x00001000, 0x00000001)",
+      "block": "CuDim3(0x00000080, 0x00000001, 0x00000001)",
+      "ms_per_run": 2.939748764038086
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_10_p_(Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00001400, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.4319190979003906
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_4_fa_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00020000, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.6743431091308594
+     },
+     {
+      "name": "[copy device to pageable memory]",
+      "calls_per_run": 1,
+      "grid": "missing",
+      "block": "missing",
+      "ms_per_run": 0.0019073486328125
+     },
+     {
+      "name": "[set device memory]",
+      "calls_per_run": 4,
+      "grid": "missing",
+      "block": "missing",
+      "ms_per_run": 0.004482269287109375
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_1_(Int64, CuDeviceArray<Float64, 1, 1>, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00000800, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.06818771362304688
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_7_a_p_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00001400, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 2.9268264770507812
+     },
+     {
+      "name": "[copy pageable to device memory]",
+      "calls_per_run": 25.2,
+      "grid": "missing",
+      "block": "missing",
+      "ms_per_run": 0.019073486328125
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_8_a_p_(CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00001400, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 2.2924423217773438
+     },
+     {
+      "name": "cuda_kernel_fm_loss_b_3_fa_(CuDeviceArray<Float64, 1, 1>, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>, Int64, Int64, CuDeviceArray<Float64, 1, 1>, CuDeviceArray<Float64, 1, 1>)",
+      "calls_per_run": 1,
+      "grid": "CuDim3(0x00020000, 0x00000001, 0x00000001)",
+      "block": "CuDim3(0x00000100, 0x00000001, 0x00000001)",
+      "ms_per_run": 0.6741523742675781
+     },
+     {
+      "name": "volta_dgemm_128x64_tn",
+      "calls_per_run": 6,
+      "grid": "CuDim3(0x00000001, 0x00001000, 0x00000001)",
+      "block": "CuDim3(0x00000080, 0x00000001, 0x00000001)",
+      "ms_per_run": 6.925678253173828
+     }
+    ],
+    "call_ms": 31.138423
+   }
+  }
+ ],
+ "n_h": 128,
+ "nb": 262144
+}
