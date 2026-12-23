@@ -529,7 +529,7 @@ Job S0full ran on the V100 (krakengpu1) with STADE v0.10.19 (commit 6666ac8d, cl
 - The STADE primal is faster than JAX at all five sizes. The geometric mean of the gap is 0.70.
 - The STADE adjoint is slower than JAX at all five sizes. The geometric mean of the gap is 1.24.
 - The JAX function in this job returns the scratch arrays `feat`, `h1`, `h2` and `h3` (as the STADE kernel does). The earlier jobs JX2 to JX4 differentiate the loss only. The gap to that loss-only JAX gradient is larger (1.11 to 1.59).
-- The STADE adjoint matches the earlier jobs within 1 % at three sizes. It is 4.5 % lower at 8192 x 64 and 6.1 % lower at 8192 x 128. The second value is above the 5 % noise limit of the protocol. A repeat of the time phase is open.
+- The STADE adjoint matches the earlier jobs within 1 % at three sizes. It is 4.5 % lower at 8192 x 64 and 6.1 % lower at 8192 x 128. The second value is above the 5 % noise limit of the protocol. A repeat of the time phase is open. Job RX_envAB repeats the adjoint time with another harness (see the Reactant section).
 
 ### Memory (exact readings in MB)
 
@@ -674,7 +674,9 @@ Versions: Enzyme 0.13.220, Enzyme_jll 0.0.310, CUDA 6.4.1, GPUCompiler 2.10.1, J
 
 The V100 timing has 20 timed calls. The A30 timing has 5 timed calls. The spread between the quartiles is below 5 % in every row. The error is the largest difference to the STADE gradient, divided by the largest STADE gradient entry. STADE agrees with central differences to 1.7e-6 (64:8) and to 1.5e-4 (8192:128, V100) and 1.6e-3 (8192:128, A30). The cause of the larger A30 value was not examined. The direct comparison with the STADE gradient is the better check.
 
-First call, with compilation: E1 takes 17 to 21 s at 64:8 and 34 to 46 s at 8192:128. STADE takes 0.05 s or less after its code is loaded.
+First call, with compilation: E1 takes 17 to 21 s at 64:8 and 34 to 46 s at 8192:128. The STADE value of these two jobs is not a first call, because a reference call compiled the kernels before. See the Reactant section for the STADE first call.
+
+The STADE times in this table include the zeroing of the gradient buffers. They come from the current environment, which makes STADE slower (see the Reactant section). Neither point changes the order of magnitude of the E1 ratio.
 
 ### Memory
 
@@ -689,7 +691,83 @@ E2 fails on both GPUs while Enzyme links the compiled code: `could not load symb
 - Enzyme.jl on CUDA gives correct gradients. It needs a large device heap, and the default heap fails.
 - E1 is 6455 to 11440 times slower than STADE at the training size. I did not measure the cause. One possible cause is the atomic adds of all threads into the same weight gradient. I did not test it.
 - E1 is a direct port. A different thread layout for E1 may be faster. The plan covers this in the effort metric.
-- Not done: Reactant (the CUDA artifact is now installed, the load is not tested), Enzyme on the CPU, other kernels, the memory protocol of the plan.
+- Not done: Enzyme on the CPU, other kernels, the memory protocol of the plan. Reactant is in the next section.
+
+## STADE against Reactant on `fm_loss` (RX_V100, RX_A30, RX_envAB)
+
+File: `make_reactant_job.jl`. Results: `benchmarks/contraction_gate/results/RX_V100.json`, `RX_A30.json` and `RX_envAB.json`.
+
+Variants:
+
+- STADE: the generated CUDA adjoint (config C).
+- Reactant: the tensor form of the same loss, compiled with `Reactant.@compile sync=true`, gradient with `Enzyme.gradient`. The features (sine, cosine, interpolation) are inside the compiled function.
+
+Conditions:
+
+- Reactant computes the gradient of the weights only. STADE also computes the adjoint of `x0`, `x1`, `tt` and `freq`. This favors Reactant. The extra matrix work is about 1 % to 4 % of the matrix multiply-adds (computed from the shapes). I did not measure the time of the extra STADE work.
+- The STADE time in the tables is the call only. The zeroing of the buffers is outside the timer, as in the runtime protocol. The JSON files also hold the time with the zeroing.
+- One process runs one variant on one size. Each size has two rounds in reverse order. A value is the mean of the two medians of 30 calls.
+- The Reactant process runs without `LD_LIBRARY_PATH` and with `XLA_REACTANT_GPU_PREALLOCATE=false`.
+- Gradient error of Reactant against STADE: 1.5e-15 or less on all sizes and on both GPUs.
+
+Versions: Reactant 0.2.320, Reactant_jll 0.0.460+1 (CUDA 12.9), Enzyme 0.13.220, Julia 1.11.9. The global `LocalPreferences.toml` sets `gpu = "cuda"` and `gpu_version = "12.9"` for `Reactant_jll`. `Reactant_jll` is a direct dependency of the global environment.
+
+### A package upgrade made STADE slower
+
+The install of Enzyme and Reactant upgraded 126 packages of the global environment, among them CUDA.jl (6.3.1 to 6.4.1) and GPUCompiler (2.5.2 to 2.10.1). Job RX_envAB ran the same STADE code under both environments on the same V100 node. The old environment comes from the backup files of the install.
+
+| Size (batch:width) | STADE, old environment (ms) | STADE, current environment (ms) | Current / old |
+|---|---|---|---|
+| 8192:64 | 0.99 | 1.14 | 1.16 |
+| 8192:128 | 2.09 | 2.38 | 1.14 |
+| 65536:128 | 9.00 | 11.18 | 1.24 |
+| 65536:256 | 22.54 | 25.78 | 1.14 |
+| 262144:128 | 31.08 | 39.79 | 1.28 |
+
+The old environment gives the times of S0full within 4 % at four sizes. At 8192:128 it gives 2.04 and 2.15 ms, near the JX4 value and above the S0full value (1.92 ms). I did not find which package causes the slowdown. Earlier STADE results come from the old environment. New STADE results from the global environment are not comparable with them.
+
+### Time on the V100 (ms)
+
+| Size | STADE, old environment | STADE, current environment | Reactant | Old STADE / Reactant | Current STADE / Reactant |
+|---|---|---|---|---|---|
+| 8192:64 | 0.99 | 1.14 | 0.69 | 1.45 | 1.67 |
+| 8192:128 | 2.09 | 2.38 | 1.18 | 1.78 | 2.03 |
+| 65536:128 | 9.00 | 11.18 | 5.77 | 1.56 | 1.94 |
+| 65536:256 | 22.54 | 25.78 | 13.59 | 1.66 | 1.90 |
+| 262144:128 | 31.08 | 39.79 | 19.42 | 1.60 | 2.05 |
+
+The fair ratio for STADE is the old environment: Reactant is 1.45 to 1.78 times faster. The difference between the quartiles is below 7 % of the median, except Reactant at 8192:64 (13 %).
+
+### Time on the A30 (ms, current environment only)
+
+| Size | STADE | Reactant | STADE / Reactant |
+|---|---|---|---|
+| 8192:64 | 1.60 | 0.76 | 2.1 |
+| 8192:128 | 2.39 | 1.22 | 2.0 |
+| 65536:128 | 10.53 | 4.83 | 2.2 |
+| 65536:256 | 22.89 | 10.80 | 2.1 |
+| 262144:128 | 40.05 | 14.58 | 2.7 |
+
+The A30 times are less stable. The difference between the quartiles reaches 29 % of the median. STADE at 8192:128 gave 2.20 and 2.58 ms in the two rounds. The old environment was not measured on the A30.
+
+### Memory on the V100 (MB, exact peaks)
+
+| Size | STADE live peak (S0full) | Reactant XLA peak | Reactant / STADE |
+|---|---|---|---|
+| 8192:64 | 36.7 | 35.7 | 0.97 |
+| 8192:128 | 70.7 | 69.2 | 0.98 |
+| 65536:128 | 561.6 | 543.2 | 0.97 |
+| 65536:256 | 1100.0 | 861.4 | 0.78 |
+| 262144:128 | 2244.5 | 1677.3 | 0.75 |
+
+- The STADE values come from S0full (old environment, `STADE.jl` unchanged since). The Reactant value is `peak_bytes_in_use` of the XLA allocator in the second process of each size.
+- The first process of a size can show a larger peak (139 MB at 8192:64). A probable cause is the autotuning of XLA at the first compilation. I did not test it.
+- The A30 peaks of Reactant are within 1 % of the V100 peaks.
+- In the JSON files, `peak_bound_mb` of STADE is a loose upper bound. The generated code frees its temporaries inside the call. Do not use this field as the peak.
+
+### First call
+
+In a new process, the first STADE gradient call takes 30 to 31 s on the V100 and 27 to 28 s on the A30. It includes the compilation of the kernels. `Reactant.@compile` takes 17 to 18 s for one shape on the V100 and 17 to 53 s on the A30. The first call after it takes about 0.4 s. Reactant compiles again for new array shapes. These times do not include the load of the packages.
 
 ## Limits
 
