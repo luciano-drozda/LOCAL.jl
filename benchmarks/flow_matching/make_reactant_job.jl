@@ -4,6 +4,8 @@
 # R computes the gradient of the weights only. STADE also gives the adjoint of x0, x1, tt and freq. Both compute the features (sin, cos, interpolation) inside the timed call.
 # One process runs one variant on one size. The order in round 2 is reversed. The STADE process of round 1 saves its gradient. The R process compares with it.
 # The R process runs without LD_LIBRARY_PATH (system libcurl and CUDA libraries stay out) and with XLA preallocation off, so that the allocator statistics show the real use.
+# The R process runs in the shared environment @reactant (Reactant, Reactant_jll, Enzyme, JSON3) when that folder exists, with no other environment on its load path.
+# STADE runs in the environment of the job. Without @reactant, both run in the environment of the job.
 # Run: julia make_reactant_job.jl OUT.json [sizes=512:16,8192:128] [calls=30] [topology=gpu_v100] [envab=1] [bisect=new:PKG/old:PKG] [budget_min=100]. Wrap the payload with ../contraction_gate/wrap_clean_ld.py.
 include(joinpath(@__DIR__, "..", "..", "src", "STADE.jl"))
 using JSON3
@@ -154,6 +156,14 @@ src = Dict("STADE" => raw\"\"\"__STADE__\"\"\", "R" => raw\"\"\"__REACT__\"\"\")
 for (k, s) in src; write(joinpath(dir, "child_$k.jl"), s); end
 res = Dict{String,Any}("stade_version" => "__VERSION__", "julia" => string(VERSION), "runs" => Any[])
 res["versions"] = Dict(string(v.name) => string(v.version) for (_, v) in Pkg.dependencies() if v.name in ("Reactant", "Reactant_jll", "Enzyme", "CUDA"))
+here_env = dirname(Base.active_project())
+renv = joinpath(dirname(here_env), "reactant")
+isfile(joinpath(renv, "Project.toml")) || (renv = here_env)
+res["reactant_env"] = renv
+if renv != here_env
+    deps = TOML.parsefile(joinpath(renv, "Manifest.toml"))["deps"]
+    res["reactant_versions"] = Dict(n => string(deps[n][1]["version"]) for n in ("Reactant", "Reactant_jll", "Enzyme", "GPUCompiler", "LLVM") if haskey(deps, n))
+end
 # bisect = "new:PKG/old:PKG+PKG2": STADE under the old environment, under the current one, and under swapped copies. "new:PKG" is a copy of the current environment with the
 # manifest entry of PKG taken from the old one. "old:PKG" is the reverse. The resolver is not used, so one package moves alone (it can fail to load, and that is recorded).
 # Each copy has its own temporary depot for new caches. The environments and the depot of the user stay unchanged.
@@ -232,10 +242,11 @@ for (nb, n_h) in sizes, rnd in 1:2, v in (isodd(rnd) ? pair : reverse(pair))
     env = copy(ENV)
     if v == "R"
         delete!(env, "LD_LIBRARY_PATH"); delete!(env, "LD_PRELOAD"); env["XLA_REACTANT_GPU_PREALLOCATE"] = "false"
+        renv == here_env || (env["JULIA_LOAD_PATH"] = "@:@stdlib")
     end
     cc = JSON3.write(Dict("nb" => nb, "n_h" => n_h, "n_f" => n_f, "calls" => calls, "ref" => ref, "save" => rnd == 1))
     o = joinpath(dir, "o"); e = joinpath(dir, "e"); t0 = time()
-    proj = v == "STADEOLD" ? oldenv : Base.active_project()
+    proj = v == "STADEOLD" ? oldenv : (v == "R" ? renv : here_env)
     src_name = v == "STADEOLD" ? "STADE" : v
     p = run(pipeline(ignorestatus(setenv(`$(Base.julia_cmd()) --startup-file=no --project=$proj $(joinpath(dir, "child_$src_name.jl")) $cc`, env)); stdout = o, stderr = e))
     lines = filter(l -> startswith(l, "CHILD "), split(read(o, String), '\n'))

@@ -649,7 +649,7 @@ TD2 trains the model of TR2 for 10000 steps on the V100 with the global batch of
 
 This is the first step of Part B of the plan. Only `fm_loss` is done so far. The other kernels are open.
 
-Files: `fm_enzyme.jl` (the Enzyme.jl code), `make_enzyme_job.jl` (the job builder). Results: `benchmarks/contraction_gate/results/EN_V100.json` and `EN_A30.json`.
+Files: `fm_enzyme.jl` (the Enzyme.jl code), `make_enzyme_job.jl` (the job builder). Results: `benchmarks/contraction_gate/results/EN_V100.json`, `EN_A30.json` and `EN_V100_cuda65.json`.
 
 Variants:
 
@@ -676,7 +676,20 @@ The V100 timing has 20 timed calls. The A30 timing has 5 timed calls. The spread
 
 First call, with compilation: E1 takes 17 to 21 s at 64:8 and 34 to 46 s at 8192:128. The STADE value of these two jobs is not a first call, because a reference call compiled the kernels before. See the Reactant section for the STADE first call.
 
-The STADE times in this table include the zeroing of the gradient buffers. They come from the current environment, which makes STADE slower (see the Reactant section). Neither point changes the order of magnitude of the E1 ratio.
+The STADE times in this table include the zeroing of the gradient buffers. They come from the environment with CUDA.jl 6.4.1, which makes STADE slower (see the Reactant section). Neither point changes the order of magnitude of the E1 ratio.
+
+### After the upgrade to CUDA.jl 6.5.1 (EN_V100_cuda65)
+
+The same job ran again on the V100 with CUDA.jl 6.5.1, GPUCompiler 2.32.0, Enzyme 0.13.228 and STADE v0.10.32. It has one round with 20 timed calls. The times include the zeroing of the gradient buffers.
+
+| Size (batch:width) | STADE, before (ms) | STADE, after (ms) | E1, after (ms) | E1 / STADE, after | Gradient error of E1 |
+|---|---|---|---|---|---|
+| 64:8 | 0.279 | 0.173 | 2.65 | 15 | 3e-17 |
+| 8192:128 | 2.53 | 2.16 | 28581 | 13240 | 1.2e-15 |
+
+- Enzyme.jl still differentiates E1 on the GPU, and the gradient agrees with STADE.
+- E2 still fails with the same `cuLogsCurrent` error.
+- I did not run the A30 again.
 
 ### Memory
 
@@ -695,7 +708,7 @@ E2 fails on both GPUs while Enzyme links the compiled code: `could not load symb
 
 ## STADE against Reactant on `fm_loss` (RX_V100, RX_A30, RX_envAB)
 
-File: `make_reactant_job.jl`. Results: `benchmarks/contraction_gate/results/RX_V100.json`, `RX_A30.json` and `RX_envAB.json`.
+File: `make_reactant_job.jl`. Results: `benchmarks/contraction_gate/results/RX_V100.json`, `RX_A30.json`, `RX_envAB.json` and `RX_A30_cuda65.json`.
 
 Variants:
 
@@ -710,7 +723,22 @@ Conditions:
 - The Reactant process runs without `LD_LIBRARY_PATH` and with `XLA_REACTANT_GPU_PREALLOCATE=false`.
 - Gradient error of Reactant against STADE: 1.5e-15 or less on all sizes and on both GPUs.
 
-Versions: Reactant 0.2.320, Reactant_jll 0.0.460+1 (CUDA 12.9), Enzyme 0.13.220, Julia 1.11.9. The global `LocalPreferences.toml` sets `gpu = "cuda"` and `gpu_version = "12.9"` for `Reactant_jll`. `Reactant_jll` is a direct dependency of the global environment.
+Versions: Reactant 0.2.320, Reactant_jll 0.0.460+1 (CUDA 12.9), Enzyme 0.13.220, Julia 1.11.9. The global `LocalPreferences.toml` sets `gpu = "cuda"` and `gpu_version = "12.9"` for `Reactant_jll`. `Reactant_jll` was a direct dependency of the global environment in these runs.
+
+### Environments
+
+The global environment changed on 2026-12-23, after the runs of RX_V100, RX_A30, RX_envAB, BS and KS:
+
+| Environment | CUDA.jl | GPUCompiler | Enzyme | Reactant |
+|---|---|---|---|---|
+| global (`v1.11`) | 6.5.1 | 2.32.0 | 0.13.228 | not installed |
+| `@reactant` | not installed | 2.10.1 | 0.13.220 | 0.2.320 |
+
+- `Reactant` and `Reactant_jll` moved to `@reactant`. No package of the global environment went down a version (`APPLY_V100_cuda65.json`).
+- `make_reactant_job.jl` runs the Reactant process in `@reactant` when that folder exists.
+- CUDA.jl 6.5.1 writes relaxed atomics. At 262144:128 on the V100, STADE takes 30.1 ms (old environment: 31.1 ms). I did not measure the other V100 sizes.
+- All 167 kernels of the GPU corpus ran for the adjoint and the HVP: 332 of 334 pass (`PAR2_V100_cuda65.json`). The two failures are `idm_dup_write`, the known counter-example.
+- In the text below, "current environment" means the environment with CUDA.jl 6.4.1, before this change.
 
 ### A package upgrade made STADE slower
 
@@ -724,7 +752,7 @@ The install of Enzyme and Reactant upgraded 126 packages of the global environme
 | 65536:256 | 22.54 | 25.78 | 1.14 |
 | 262144:128 | 31.08 | 39.79 | 1.28 |
 
-The old environment gives the times of S0full within 4 % at four sizes. At 8192:128 it gives 2.04 and 2.15 ms, near the JX4 value and above the S0full value (1.92 ms). The next part shows which packages cause the slowdown. Earlier STADE results come from the old environment. New STADE results from the global environment are not comparable with them.
+The old environment gives the times of S0full within 4 % at four sizes. At 8192:128 it gives 2.04 and 2.15 ms, near the JX4 value and above the S0full value (1.92 ms). The next part shows which packages cause the slowdown. Earlier STADE results come from the old environment. New STADE results from the current environment are not comparable with them.
 
 ### Which packages cause the slowdown (BS1 to BS3)
 
@@ -796,17 +824,23 @@ Device time per kernel, size 262144:128, V100, ms per call:
 
 The fair ratio for STADE is the old environment: Reactant is 1.45 to 1.78 times faster. The difference between the quartiles is below 7 % of the median, except Reactant at 8192:64 (13 %).
 
-### Time on the A30 (ms, current environment only)
+### Time on the A30 (ms)
 
-| Size | STADE | Reactant | STADE / Reactant |
-|---|---|---|---|
-| 8192:64 | 1.60 | 0.76 | 2.1 |
-| 8192:128 | 2.39 | 1.22 | 2.0 |
-| 65536:128 | 10.53 | 4.83 | 2.2 |
-| 65536:256 | 22.89 | 10.80 | 2.1 |
-| 262144:128 | 40.05 | 14.58 | 2.7 |
+The first column comes from RX_A30. The other columns come from RX_A30_cuda65, with the two environments of the table above.
 
-The A30 times are less stable. The difference between the quartiles reaches 29 % of the median. STADE at 8192:128 gave 2.20 and 2.58 ms in the two rounds. The old environment was not measured on the A30.
+| Size | STADE, CUDA.jl 6.4.1 | STADE, CUDA.jl 6.5.1 | Reactant | STADE 6.5.1 / Reactant |
+|---|---|---|---|---|
+| 8192:64 | 1.60 | 1.19 | 0.77 | 1.54 |
+| 8192:128 | 2.39 | 2.17 | 1.22 | 1.77 |
+| 65536:128 | 10.53 | 9.05 | 4.83 | 1.87 |
+| 65536:256 | 22.89 | 21.26 | 10.86 | 1.96 |
+| 262144:128 | 40.05 | 35.53 | 14.67 | 2.42 |
+
+- On the A30, Reactant is 1.5 to 2.4 times faster than STADE with CUDA.jl 6.5.1.
+- Reactant gives the same times in the two jobs, within 1.5 %.
+- In RX_A30_cuda65, the difference between the quartiles of STADE is below 2 % of the median. For Reactant it reaches 22 %.
+- The gradient error of Reactant against STADE is 1.5e-15 or less.
+- I did not measure the old environment (CUDA.jl 6.3.1) on the A30.
 
 ### Memory on the V100 (MB, exact peaks)
 
@@ -826,6 +860,8 @@ The A30 times are less stable. The difference between the quartiles reaches 29 %
 ### First call
 
 In a new process, the first STADE gradient call takes 30 to 31 s on the V100 and 27 to 28 s on the A30. It includes the compilation of the kernels. `Reactant.@compile` takes 17 to 18 s for one shape on the V100 and 17 to 53 s on the A30. The first call after it takes about 0.4 s. Reactant compiles again for new array shapes. These times do not include the load of the packages.
+
+With CUDA.jl 6.5.1 on the A30 (RX_A30_cuda65), the first STADE call takes 12.7 to 14.3 s. `Reactant.@compile` takes 17 s, and the first call after it takes 0.3 to 0.6 s.
 
 ## Limits
 
