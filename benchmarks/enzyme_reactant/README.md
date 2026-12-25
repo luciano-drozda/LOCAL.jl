@@ -15,6 +15,7 @@ The ratios below divide the time of a tool by the time of the faster STADE confi
 | `transformer_block` | 30 to 67 | 0.88 to 1.03, out of memory at d = 2048 |
 
 - STADE is faster than the Enzyme ports at all 11 sizes.
+- Reactant can also differentiate the CUDA.jl kernels themselves. At full size, three kernels need changes, and one change avoids a silent wrong result. See "Reactant on the CUDA.jl kernels".
 - Reactant is close to STADE on `mlp3` and `transformer_block` at the sizes that fit. It is faster at d = 1024 (18.3 ms against 20.8 ms).
 - Reactant is faster than STADE on `mg2d_poisson` at n = 2047 (17.2 ms against 21 ms). It is slower at the two smaller sizes.
 - The store-free Enzyme port reads less GPU memory than STADE C at 7 of its 8 sizes. STADE allocates temporary arrays in each call (939 MB at d = 2048). The exception is d = 1024. See "Open points".
@@ -206,6 +207,89 @@ So Reactant does not run the loops of the kernel.
 - The runs used `XLA_REACTANT_GPU_PREALLOCATE=false` and the default memory limit. I did not test a higher limit.
 - The times of `mg2d_poisson` have two levels. At n = 511, many calls take 3.1 ms and many take 5.4 ms. The median is at the upper level. I do not know the cause.
 
+## Reactant on the CUDA.jl kernels (raising)
+
+Reactant has a second route. It takes CUDA.jl kernels and needs no array form.
+I gave it the kernels of the direct Enzyme port (`raise_forms.jl`).
+
+- **Raising:** Reactant turns the kernels into its own array program. Enzyme differentiates that program. The options are `raise=true raise_first=true`.
+- **Kernel differentiation:** Enzyme differentiates the kernel bodies. The option is `optimize=:kernelad`.
+
+Results at the full sizes:
+
+- With no change to the kernels, raising compiles for `mpnn_gather` only.
+- With a constant block size, the other three kernels also compile. `mg2d_poisson` also needs a change to its norm.
+- Kernel differentiation works for `mg2d_poisson` only. For the other three, it stops with `parallel reductions not yet implemented`.
+- All raised and kernel-differentiated gradients that ran agree with STADE C to 5e-11 or better, after the changes.
+
+Each time in the tables below is the mean of two rounds.
+
+### Loop kernels
+
+| Kernel | Size | STADE C | Raising | Raising, changed kernels | Kernel differentiation | Array form (earlier job) |
+|---|---|---|---|---|---|---|
+| `mpnn_gather` | 1e5 nodes | 3.09 ms | 9.97 ms | 4.17 ms | does not compile | 4.77 ms |
+| `mpnn_gather` | 1e6 nodes | 28.8 ms | out of memory | out of memory | does not compile | out of memory |
+| `mg2d_poisson` | n = 511 | 2.60 ms | does not compile | 13.2 ms | 3.07 ms | 5.33 ms |
+| `mg2d_poisson` | n = 1023 | 6.15 ms | does not compile | 35.6 ms | 9.12 ms | 8.18 ms |
+| `mg2d_poisson` | n = 2047 | 21.0 ms | does not compile | 117 ms | 31.7 ms | 17.2 ms |
+
+The changed kernels are these:
+
+- **`mpnn_gather`:** the tuned port, with one thread for each edge. The direct port also raises.
+- **`mg2d_poisson`:** two changes. They are necessary for a correct result.
+
+### Dense kernels
+
+| Kernel | Size | STADE C | Raising, constant block size | Array form (earlier job) |
+|---|---|---|---|---|
+| `mlp3` | 3M | 0.280 ms | 0.276 ms | 0.270 ms |
+| `mlp3` | 13M | 0.625 ms | 0.561 ms | 0.553 ms |
+| `mlp3` | 79M | 3.07 ms | out of memory | out of memory |
+| `transformer_block` | d = 512 | 3.68 ms | 21.5 ms | 3.61 ms |
+| `transformer_block` | d = 1024 | 22.1 ms | out of memory | 18.3 ms |
+| `transformer_block` | d = 2048 | 66.8 ms | out of memory | out of memory |
+
+With no change, raising stops at all six sizes with the `gpu.block_dim` error.
+Both kernels raise with no change at small sizes (`RAISE_SMOKE_V100.json`). I do not know why the size matters.
+
+### The constant block size
+
+The change replaces `blockDim().x` with the number 256 in the thread index (form `fixedblock`).
+
+### The second change of `mg2d_poisson`
+
+1. With the constant block size only, `mg2d_poisson` compiles, but its gradient is wrong. No error appears. The relative error is 1.0.
+2. The cause is the norm. The kernel adds squares into a one-element array with `CUDA.@atomic`. The raised program keeps only one term.
+3. I moved this sum out of the kernels (form `hostsum`). The gradient is then correct.
+
+A minimal case shows the defect (`raise_atomic_sum.jl`). On the V100, the sum of 1000 squares is 333.8. The raised program returns 1e-6.
+Reactant 0.2.321 gave the same kind of result on the CPU backend. I did not report the defect to Reactant.
+
+The atomic additions of the tuned `mpnn_gather` port give a correct result. Their index changes between threads. The index of the norm is fixed.
+
+### Cost
+
+| Kernel | Size | Peak XLA memory, raising | Peak XLA memory, kernel differentiation | STADE C, driver reading | Compile time |
+|---|---|---|---|---|---|
+| `mpnn_gather` | 1e5 nodes | 1581 MB (tuned) | - | 954 MB | 25 s |
+| `mg2d_poisson` | n = 511 | 604 MB | 456 MB | 721 MB | 52 to 54 s |
+| `mg2d_poisson` | n = 1023 | 2219 MB | 1822 MB | 788 MB | 52 s |
+| `mg2d_poisson` | n = 2047 | 8873 MB | 7286 MB | 1057 MB | 52 to 53 s |
+| `mlp3` | 3M | 907 MB | - | 753 MB | 21 s |
+| `mlp3` | 13M | 3626 MB | - | 921 MB | 21 s |
+| `transformer_block` | d = 512 | 2281 MB | - | 931 MB | 31 s |
+
+The XLA peak and the driver reading are not the same measure.
+At n = 511, the raised `mg2d_poisson` times have a large spread (interquartile range: 43 % of the median).
+
+### Versions
+
+Reactant 0.2.320, Enzyme.jl 0.13.220, CUDA.jl 6.4.1, GPUCompiler 2.10.1, Julia 1.11.9.
+Reactant 0.2.320 does not accept CUDA.jl 6.5.
+The job adds CUDA.jl 6.4.1 to a temporary copy of the `@reactant` environment. This lowers GPUArraysCore from 0.2.2 to 0.2.1 in the copy.
+STADE C ran in the usual environment, with CUDA.jl 6.5.1.
+
 ## Correctness
 
 - **Gradient:** each variant agrees with STADE C to 1.1e-10 or better. STADE C differs from its own first run by up to 3.8e-11.
@@ -265,6 +349,9 @@ I ran both cases again (job 2140759) for that check. No run stopped in that job.
 julia make_job.jl OUT.json items=mlp3:bench_3M,mlp3:bench_13M variants=STADE_C,Enzyme_storefree
 python3 ../contraction_gate/wrap_clean_ld.py OUT.json OUT_wrapped.json
 python3 tables.py
+julia --project=ENV raise_check.jl                                   # CPU check of the raised gradients
+julia --project=ENV raise_atomic_sum.jl                              # the defect of the atomic sum
+julia make_job.jl OUT.json items=mg2d_poisson:bench_n511 variants=STADE_C,raise.hostsum,kernelad.direct
 ```
 
 The payload runs with the `gpu_v100` topology.
@@ -278,3 +365,7 @@ The payload runs with the `gpu_v100` topology.
 | `UNR_V100.json` | 2140629 | `mpnn_gather`: unrolled port at 1e5. I cancelled the job after these runs. |
 | `SF_V100.json` | 2140717 | Store-free ports |
 | `SF3_V100.json` | 2140759 | Second run of the two largest cases, for the gradient check |
+| `RAISE_SMOKE_V100.json` | 2140778 | Raising: all four kernels at small sizes, and the atomic sum |
+| `RAISE_LOOP_V100.json` | 2140782 | Raising: `mpnn_gather` and `mg2d_poisson` |
+| `RAISE_DENSE_V100.json` | 2140792 | Raising: `mlp3` and `transformer_block`, unchanged kernels |
+| `RAISE_DENSE_FIXED_V100.json` | 2140793 | Raising: `mlp3` and `transformer_block`, constant block size |
