@@ -245,16 +245,20 @@ def fm_loss(a):
 
 def mpnn_gather(a):
     nn, nf, nm = (int(a[k]) for k in ("nn", "nf", "nm"))
-    rowptr = jnp.asarray(a["rowptr"])
     src = jnp.asarray(a["src"]) - 1
     E = src.shape[0]
-    indeg = rowptr[1:] - rowptr[:-1]
-    dst = jnp.repeat(jnp.arange(nn), indeg, total_repeat_length=E)   # receiver of each edge
+    if "dst" in a:                                                   # variant JAX_DST_INPUT: the receiver of each edge is an input
+        dst = jnp.asarray(a["dst"])
+    else:
+        rowptr = jnp.asarray(a["rowptr"])
+        indeg = rowptr[1:] - rowptr[:-1]
+        dst = jnp.repeat(jnp.arange(nn), indeg, total_repeat_length=E)   # receiver of each edge
     h = jnp.asarray(a["h"]).reshape(nn, nf)
     asrc = h @ jnp.asarray(a["wsrc"]).reshape(nf, nm)
     adst = h @ jnp.asarray(a["wdst"]).reshape(nf, nm)
     msg = jax.nn.relu(asrc[src] + adst[dst] + a["bmsg"] + jnp.asarray(a["ef"]).reshape(E, 4) @ jnp.asarray(a["wedge"]).reshape(4, nm))
-    agg = jax.ops.segment_sum(msg, dst, num_segments=nn)
+    # variant JAX_SORTED: the edges are sorted by receiver, and JAX is told so
+    agg = jax.ops.segment_sum(msg, dst, num_segments=nn, indices_are_sorted=os.environ.get("JAX_SORTED") == "1")
     hout = jax.nn.relu(h @ jnp.asarray(a["wuh"]).reshape(nf, nf) + agg @ jnp.asarray(a["wua"]).reshape(nm, nf) + a["bupd"])
     return {"asrc": asrc.reshape(-1), "adst": adst.reshape(-1), "agg": agg.reshape(-1), "hout": hout.reshape(-1)}
 

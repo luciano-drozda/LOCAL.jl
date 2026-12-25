@@ -7,6 +7,7 @@
 #   STADE_COMMIT, KIT_HASH       recorded in the results
 # plan.tsv, tab separated: fw config kernel size phases. For STADE the size is "-" (a profile phase gives the size label, for example bench_1e6). phases is a comma list.
 # The JAX config J runs in float64. The JAX config J32 runs in float32 (BENCH_DTYPE=float32, x64 off).
+# JAX configs Js, Jd and Jb (mpnn_gather): sorted-indices flag, receiver indices as an input, both.
 # A config name that ends in a0 (Ja0, J32a0) runs with XLA_FLAGS=--xla_gpu_autotune_level=0 (no search for the convolution algorithm).
 # The STADE config D is a copy of the script of config A, run with STADE_SKIP_DEAD=1: the adjoint memory phase puts an empty array in place of every primal array that the
 # generated launcher never mentions, and the time phase (verify size only) compares the gradient with and without them. Config X is D with STADE_DEAD_FORCE=u:
@@ -98,6 +99,7 @@ if grep -q '^jax' "$BUNDLE/plan.tsv"; then
     [ "$fw" = jax ] || continue
     DT=float64; case $cfg in J32*) DT=float32;; esac
     XF=""; case $cfg in *a0) XF="--xla_gpu_autotune_level=0";; esac
+    JV=""; case $cfg in Js*) JV="JAX_SORTED=1";; Jd*) JV="JAX_DST_INPUT=1";; Jb*) JV="JAX_SORTED=1 JAX_DST_INPUT=1";; esac   # mpnn_gather variants
     D=$BUNDLE/case_${k}_${sz}_${cfg}
     if [ "$(date +%s)" -lt "$DEADLINE" ] && ! "$JULIA_BIN" --startup-file=no tools/dump_inputs.jl "$k" "$sz" "$D" > "$D.dump.log" 2>&1 < /dev/null; then
       for ph in ${phases//,/ }; do
@@ -109,9 +111,9 @@ if grep -q '^jax' "$BUNDLE/plan.tsv"; then
     for ph in ${phases//,/ }; do
       case $ph in
         prof_*) run_one jax "$cfg" "$k" "$sz" "$ph" "${JAX_RUN_TMO:-500}" $PROF nsys \
-                  env -u LD_LIBRARY_PATH BENCH_DTYPE=$DT XLA_FLAGS="$XF" python reference/time_fw.py --case "$D" --roles "roles/$k.small" --phase "$ph";;
+                  env -u LD_LIBRARY_PATH $JV BENCH_DTYPE=$DT XLA_FLAGS="$XF" python reference/time_fw.py --case "$D" --roles "roles/$k.small" --phase "$ph";;
         *)      run_one jax "$cfg" "$k" "$sz" "$ph" "${JAX_RUN_TMO:-500}" \
-                  env -u LD_LIBRARY_PATH BENCH_DTYPE=$DT XLA_FLAGS="$XF" python reference/time_fw.py --case "$D" --roles "roles/$k.small" --phase "$ph";;
+                  env -u LD_LIBRARY_PATH $JV BENCH_DTYPE=$DT XLA_FLAGS="$XF" python reference/time_fw.py --case "$D" --roles "roles/$k.small" --phase "$ph";;
       esac
     done
     rm -rf "$D"
