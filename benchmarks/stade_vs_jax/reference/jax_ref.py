@@ -7,6 +7,7 @@ of these functions in the driver; they are written here in the form a JAX user w
 whole-array operations, roll for periodic neighbors, each face flux computed once and shifted.
 """
 import os
+import numpy as np
 import jax
 import jax.numpy as jnp
 from jax import lax
@@ -16,6 +17,20 @@ DTYPE = os.environ.get("BENCH_DTYPE", "float64")
 if DTYPE not in ("float32", "float64"):
     raise SystemExit("BENCH_DTYPE must be float32 or float64, got " + DTYPE)
 jax.config.update("jax_enable_x64", DTYPE == "float64")
+
+
+# mpnn_gather: the default form (2026-12-25) takes the receiver of each edge as an input and tells segment_sum that the receivers are sorted.
+# JAX_DST_INPUT=0 builds the receivers inside the function. JAX_SORTED=0 drops the sorted flag. Both at 0 give the form of the benchmarks up to 2026-12-25 (config Jo).
+MPNN_DST_INPUT = os.environ.get("JAX_DST_INPUT", "1") != "0"
+MPNN_SORTED = os.environ.get("JAX_SORTED", "1") != "0"
+
+
+def extra_inputs(kernel, args):
+    """Adds to the arrays of a case the inputs that only the JAX form of a kernel takes. Every loader of a case calls it (host, numpy)."""
+    if kernel == "mpnn_gather" and MPNN_DST_INPUT:
+        # receiver of each edge (0-based). rowptr is a CSR row pointer, so the receivers are sorted.
+        args["dst"] = np.repeat(np.arange(args["nn"], dtype=np.int64), np.diff(args["rowptr"]))
+    return args
 
 
 def _nb(u, axis):  # (west/south neighbor, east/north neighbor) of every cell, periodic
@@ -247,8 +262,8 @@ def mpnn_gather(a):
     nn, nf, nm = (int(a[k]) for k in ("nn", "nf", "nm"))
     src = jnp.asarray(a["src"]) - 1
     E = src.shape[0]
-    if "dst" in a:                                                   # variant JAX_DST_INPUT: the receiver of each edge is an input
-        dst = jnp.asarray(a["dst"])
+    if MPNN_DST_INPUT:
+        dst = jnp.asarray(a["dst"])                                  # receiver of each edge, from extra_inputs
     else:
         rowptr = jnp.asarray(a["rowptr"])
         indeg = rowptr[1:] - rowptr[:-1]
@@ -257,8 +272,7 @@ def mpnn_gather(a):
     asrc = h @ jnp.asarray(a["wsrc"]).reshape(nf, nm)
     adst = h @ jnp.asarray(a["wdst"]).reshape(nf, nm)
     msg = jax.nn.relu(asrc[src] + adst[dst] + a["bmsg"] + jnp.asarray(a["ef"]).reshape(E, 4) @ jnp.asarray(a["wedge"]).reshape(4, nm))
-    # variant JAX_SORTED: the edges are sorted by receiver, and JAX is told so
-    agg = jax.ops.segment_sum(msg, dst, num_segments=nn, indices_are_sorted=os.environ.get("JAX_SORTED") == "1")
+    agg = jax.ops.segment_sum(msg, dst, num_segments=nn, indices_are_sorted=MPNN_SORTED)   # the edges are sorted by receiver
     hout = jax.nn.relu(h @ jnp.asarray(a["wuh"]).reshape(nf, nf) + agg @ jnp.asarray(a["wua"]).reshape(nm, nf) + a["bupd"])
     return {"asrc": asrc.reshape(-1), "adst": adst.reshape(-1), "agg": agg.reshape(-1), "hout": hout.reshape(-1)}
 

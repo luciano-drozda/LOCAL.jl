@@ -29,10 +29,8 @@ def load_case(d):
         else:
             a = np.fromfile(os.path.join(d, n + ".in.bin"), dtype=np.float64 if e["kind"] == "float" else np.int64)
             args[n] = a.astype(DT) if e["kind"] == "float" else a
-    # variant JAX_DST_INPUT (mpnn_gather): the receiver of each edge (0-based), computed on the host from rowptr, as one more input
-    if meta["kernel"] == "mpnn_gather" and os.environ.get("JAX_DST_INPUT") == "1":
-        args["dst"] = np.repeat(np.arange(args["nn"], dtype=np.int64), np.diff(args["rowptr"]))
-    return meta, args
+    from jax_ref import extra_inputs      # imported here: jax_ref imports jax
+    return meta, extra_inputs(meta["kernel"], args)
 
 
 def stats(ts):

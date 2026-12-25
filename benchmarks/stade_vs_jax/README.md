@@ -23,6 +23,9 @@ The benchmark has run on a V100 (krakengpu1) since 2026-11-26. The newest full t
 | `f32batched_2026-12-01` | Float32 batched cuBLAS product (STADE v0.8.13) on the V100: `transformer_block` adjoint 12 to 14 % faster than the non-batched Float32 config, 1.07 to 1.17 of the JAX time (F32B1.md). GPU timeline (nsys span and busy, throughput) of the same case: the readings agree at d1024 and d2048 and differ at d512 (SPAN.md). |
 | `mg2d_2026-12-01` | Geometric multigrid solver of the 2D Poisson equation (`kernels/solvers/mg2d_poisson.jl`, 8 grids, loops that do not depend on the iteration): Float32 STADE config T against JAX jit. Primal 0.95 to 1.47 of the JAX host-clock time, adjoint 1.05 to 1.95, memory 0.14 to 0.25 of the JAX footprint. GPU timeline, plots, h5 and protocol (MG.md). |
 | `euler3d_2026-12-01` | 3D compressible Euler step (`kernels/solvers/euler3d_step.jl`, 5 fields, MUSCL, Rusanov, gather form): Float32 STADE config T against JAX jit. STADE is faster and smaller in every case: primal 0.39 to 0.42 of the JAX time, adjoint 0.72 to 0.77, memory 0.15 to 0.21 of the JAX footprint. JAX runs out of memory in its time phase at 256³. GPU timeline, plots, h5 and protocol (EU3.md). |
+| `mpnn_jax_2026-12-25` | JAX `mpnn_gather` with the sorted flag and the receivers as an input: primal 12 % and adjoint 5 % faster, first call at 1e6 nodes 3 s against 145 s. STADE adjoint memory on this kernel is 256 MB above the November value at 1e6 nodes (NOTE.md). |
+
+Since 2026-12-25, config J runs `mpnn_gather` in this faster form. The earlier results on `mpnn_gather` use the slower form (config `Jo`). The tables below were not measured again.
 
 ## Known limits (2026-12-01)
 

@@ -83,6 +83,10 @@ The earlier benchmarks compared STADE with J. The J form made STADE look better 
 - The memory of G0 was not measured.
 - Only `mpnn_gather` was measured. We did not measure the other kernels again.
 
+## Config names after this measurement
+
+Since STADE 0.10.38, config J of the kit is the Jb form of this note. The J form of this note is now config `Jo`. Js, Jd and Jb keep their meaning. The plan files of this folder use the names of this note.
+
 ## Files
 
 - `MPSD_job2141144.json`, `MPSD2_job2141223.json`, `MPSD4_job2141265.json`: the job results.

@@ -79,6 +79,8 @@ The two frameworks must do the same work. The rules below define the work.
 | Gradients | The arrays in `indeps` of the same file. | The same arrays. |
 | Not in the call | `initstacks_NAME_b_cuda` (it runs once), the reset of the inputs, the reset of the gradient buffers, any host transfer. | The upload of the inputs and of the cotangents, any host transfer. |
 
+**`mpnn_gather` in JAX (since 2026-12-25).** The loader builds the receiver of each edge on the host from `rowptr`, and JAX takes it as one more input. `segment_sum` gets `indices_are_sorted=True`. Config `Jo` gives the earlier form, which builds the receivers inside the function and does not set the flag. All results dated before 2026-12-25 use the earlier form. The measurement is in `results/mpnn_jax_2026-12-25/NOTE.md`.
+
 ## 2. Fixed conditions
 
 Apply every condition to every run.

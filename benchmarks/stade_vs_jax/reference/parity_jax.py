@@ -5,7 +5,7 @@ import json, sys, os
 import numpy as np
 import jax, jax.numpy as jnp
 sys.path.insert(0, os.path.dirname(__file__))
-from jax_ref import FUNCS
+from jax_ref import FUNCS, extra_inputs
 # BENCH_DTYPE=float32 casts the inputs and the cotangent to float32 (jax_ref.py switches x64 off) and uses the limits 1e-4 for the primal and 1e-3 for the gradient.
 F32 = os.environ.get("BENCH_DTYPE", "float64") == "float32"
 LIM_P, LIM_G = (1e-4, 1e-3) if F32 else (1e-10, 1e-9)
@@ -17,6 +17,7 @@ def main(dirs):
     bad = 0
     for d in dirs:
         meta, args, out, seed, grad = load(d)
+        args = extra_inputs(meta["kernel"], args)
         if F32:
             args = {k: (v.astype(np.float32) if isinstance(v, np.ndarray) and v.dtype == np.float64 else v) for k, v in args.items()}
             seed = {k: v.astype(np.float32) for k, v in seed.items()}
