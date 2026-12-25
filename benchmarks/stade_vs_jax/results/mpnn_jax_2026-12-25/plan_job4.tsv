@@ -1,0 +1,7 @@
+stade	C	mpnn_gather	-	time,mem_adjoint
+stade	G0	mpnn_gather	-	time,mem_adjoint
+stade	C	mpnn_gather	-	time
+stade	G0	mpnn_gather	-	time
+jax	Js	mpnn_gather	bench_1e6	diag_primal,diag_adjoint
+jax	Jsa0	mpnn_gather	bench_1e5	diag_adjoint
+jax	Jsa0	mpnn_gather	bench_1e6	diag_primal,diag_adjoint
