@@ -1,0 +1,10 @@
+stade	C	mlp3	-	time
+stade	A	mlp3	-	time
+stade	C	mlp3_push	-	time
+stade	A	mlp3_push	-	time
+stade	C	mpnn_gather	-	time
+stade	A	mpnn_gather	-	time
+stade	C	transformer_block	-	time
+stade	A	transformer_block	-	time
+stade	C	unet2	-	time
+stade	A	unet2	-	time

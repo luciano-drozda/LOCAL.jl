@@ -1,0 +1,20 @@
+{
+ "stade_commit": "f1a6baf9f8c89a6475456a9fe129a91477f49465",
+ "stade_dirty": false,
+ "kit_hash": "f52c4ab34b5d140f",
+ "built_utc": "2026-12-25T14:21:42Z",
+ "phases": [
+  "time",
+  "mem_primal",
+  "mem_adjoint"
+ ],
+ "kernels": [
+  "mlp3",
+  "mlp3_push",
+  "mpnn_gather",
+  "transformer_block",
+  "unet2"
+ ],
+ "limit_min": 120,
+ "clean_ld": false
+}
