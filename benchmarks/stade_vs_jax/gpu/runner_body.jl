@@ -264,6 +264,7 @@ function run_size(label, verify)
         res["live_setup_mb"] = _live_mb()
         reset_a!(); res["first_adjoint_call_s"] = @elapsed (fb(vals...); _sync())
         res["grad_nonzero"] = sum(count(!=(0.0), Array(buf)) for (_, buf) in g)
+        res["grad_finite"] = all(all(isfinite, Array(buf)) for (_, buf) in g)
         _settle()
         for _ in 1:3; reset_a!(); fb(vals...); end
         _sync(); res["mem_peak_adjoint_mb"] = _rd(_used_dev(), mem0)

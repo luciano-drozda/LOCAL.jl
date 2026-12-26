@@ -73,6 +73,50 @@ def heat1d_multi(a):
     return {"u": u, "v": v}
 
 
+def _burgers_uv(u, v):  # one step of burgers2d_step on (n, n) fields
+    upos, uneg, vpos, vneg = jnp.maximum(u, 0.0), jnp.minimum(u, 0.0), jnp.maximum(v, 0.0), jnp.minimum(v, 0.0)
+
+    def upd(f):
+        fw, fe = _nb(f, 1)
+        fs, fn = _nb(f, 0)
+        return f - 0.1 * (upos * (f - fw) + uneg * (fe - f) + vpos * (f - fs) + vneg * (fn - f)) + 0.05 * (fw + fe + fs + fn - 4.0 * f)
+
+    return upd(u), upd(v)
+
+
+def burgers2d_multi(a):
+    # 2 * npairs steps. The carry holds (u, v) only: the scratch fields un, vn of the STADE kernel are not outputs here.
+    # JAX_CKPT: none (the scan saves what it needs), step (jax.checkpoint on each pair), nested (segments of JAX_CKPT_K checkpointed pairs, checkpointed)
+    n, npairs = int(a["n"]), int(a["npairs"])
+    mode = os.environ.get("JAX_CKPT", "none")
+    u, v = (jnp.asarray(a[k]).reshape(n, n) for k in ("u", "v"))
+
+    def pair(c, _):
+        return _burgers_uv(*_burgers_uv(*c)), None
+
+    def run(body, c, length):
+        return jax.lax.scan(body, c, None, length=length)[0]
+
+    ck = lambda f: jax.checkpoint(f, prevent_cse=False)
+    if mode == "none":
+        u, v = run(pair, (u, v), npairs)
+    elif mode == "step":
+        u, v = run(ck(pair), (u, v), npairs)
+    elif mode == "nested":
+        k = int(os.environ["JAX_CKPT_K"])
+
+        def seg(c, _):
+            return run(ck(pair), c, k), None
+
+        c = run(ck(seg), (u, v), npairs // k)
+        if npairs % k:
+            c = ck(lambda c: run(ck(pair), c, npairs % k))(c)
+        u, v = c
+    else:
+        raise ValueError("JAX_CKPT must be none, step or nested, got " + mode)
+    return {"u": u.reshape(-1), "v": v.reshape(-1)}
+
+
 def wave2d_step(a):
     n = int(a["n"])
     um, u, c2 = (jnp.asarray(a[k]).reshape(n, n) for k in ("um", "u", "c2"))
@@ -428,6 +472,6 @@ def mg2d_poisson(a):
     return {"u": cat(u), "f": cat(f), "r": cat(r), "t": cat(t), "nrm": jnp.sum(res * res)[None]}
 
 
-FUNCS = {f.__name__: f for f in (heat3d_step, heat3d_multi, heat1d_multi, wave2d_step, burgers2d_step, swe2d_step, euler2d_step, euler3d_step,
+FUNCS = {f.__name__: f for f in (heat3d_step, heat3d_multi, heat1d_multi, wave2d_step, burgers2d_step, burgers2d_multi, swe2d_step, euler2d_step, euler3d_step,
                                  ufv_scatter_step, ufv_gather_step, mlp3, mlp3_push, fm_loss, mpnn_gather, transformer_block, unet2, conv3x3, mg2d_poisson)}
 FUNCS["conv3x3w"] = conv3x3

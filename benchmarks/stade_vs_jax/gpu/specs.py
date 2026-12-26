@@ -14,6 +14,8 @@ SZ = {
  "mg2d_poisson": ["bench_n511","bench_n1023","bench_n2047"],
  "conv3x3": ["bench_n256_c16","bench_n128_c32","bench_n64_c64","bench_n32_c128"], "conv3x3w": ["bench_n256_c16","bench_n128_c32","bench_n64_c64","bench_n32_c128"],
 }
+# kernels of a single study: not part of the default list of the full benchmark (a plan file names them)
+SZ_EXTRA = {"burgers2d_multi": []}
 def spec(k, be, fuse, full=True):
     sizes = ["tiny!", "small!"] + (SZ[k] if full else [])
     return f"{k}:{be}:{fuse}:" + "+".join(sizes)

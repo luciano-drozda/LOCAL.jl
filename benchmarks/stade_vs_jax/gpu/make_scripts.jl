@@ -6,6 +6,7 @@
 #   STADE_PO=0       generate the adjoint with primal_outputs = false
 #   STADE_FRESHKW=1  generate the adjoint with fresh_gradient = true
 #   STADE_WARPRUNS=0 generate with warp_runs = false (STADE v0.6.39 and later)
+#   STADE_CKPT=1     generate the adjoint with checkpoint = true (fuse 0 only); each size label must then give the segment length ck
 #   STADE_RUNNER     path of the runner body, default gpu/runner_body.jl of this folder
 #   STADE_PRECISION  Float64 (default) or Float32: the element type of the generated device code and of the device arrays of the runner.
 #                    The CPU primal and adjoint of the script stay Float64 (they are the reference of the verify sizes).
@@ -19,7 +20,9 @@ PREC_NAME in ("Float64", "Float32") || error("STADE_PRECISION must be Float64 or
 function gen_files(k, fuse, gendir)
     f = bench_kernel_path(k)
     b = joinpath(gendir, "$(k).f$(Int(fuse)).b.jl")
-    STADE.stade_adjoint_file(f, b; keep_push_pop = false, fuse_ii_loops = fuse, primal_outputs = get(ENV, "STADE_PO", "1") == "1")
+    ck = get(ENV, "STADE_CKPT", "0") == "1"
+    ck && fuse && error("STADE_CKPT=1 needs fuse = 0 in the SPEC: the checkpointed adjoint has no fusion")
+    STADE.stade_adjoint_file(f, b; keep_push_pop = false, fuse_ii_loops = fuse, primal_outputs = get(ENV, "STADE_PO", "1") == "1", checkpoint = ck)
     c = joinpath(gendir, "$(k).f$(Int(fuse)).b.cuda.jl")
     kg = haskey(ENV, "STADE_FRESHKW") ? (fresh_gradient = ENV["STADE_FRESHKW"] == "1",) : NamedTuple()
     # only STADE v0.6.39 and later has the keyword

@@ -9,6 +9,9 @@
 # The JAX config J runs in float64. The JAX config J32 runs in float32 (BENCH_DTYPE=float32, x64 off).
 # mpnn_gather: config J takes the receiver indices as an input and sets the sorted-indices flag (the default since 2026-12-25). Config Jo is the earlier form
 # (neither). Js has the flag only, Jd the input only, Jb both (as J).
+# burgers2d_multi: config Jn has no jax.checkpoint, Jp has one on each pair of steps, JkK has two levels with segments of K pairs. BENCH_ADAPT=1 (environment of the job)
+# makes the JAX time phase take 1 warm-up and 5 calls when one call takes more than 5 s,
+# and the diag phases time 3 calls only (they give the footprint here, not the time).
 # A config name that ends in a0 (Ja0, J32a0) runs with XLA_FLAGS=--xla_gpu_autotune_level=0 (no search for the convolution algorithm).
 # The STADE config D is a copy of the script of config A, run with STADE_SKIP_DEAD=1: the adjoint memory phase puts an empty array in place of every primal array that the
 # generated launcher never mentions, and the time phase (verify size only) compares the gradient with and without them. Config X is D with STADE_DEAD_FORCE=u:
@@ -101,6 +104,7 @@ if grep -q '^jax' "$BUNDLE/plan.tsv"; then
     DT=float64; case $cfg in J32*) DT=float32;; esac
     XF=""; case $cfg in *a0) XF="--xla_gpu_autotune_level=0";; esac
     JV="JAX_SORTED=1 JAX_DST_INPUT=1"; case $cfg in Jo*) JV="JAX_SORTED=0 JAX_DST_INPUT=0";; Js*) JV="JAX_SORTED=1 JAX_DST_INPUT=0";; Jd*) JV="JAX_SORTED=0 JAX_DST_INPUT=1";; esac   # mpnn_gather forms
+    case $cfg in Jn) JV="$JV JAX_CKPT=none BENCH_ADAPT=1";; Jp) JV="$JV JAX_CKPT=step BENCH_ADAPT=1";; Jk*) JV="$JV JAX_CKPT=nested JAX_CKPT_K=${cfg#Jk} BENCH_ADAPT=1";; esac   # burgers2d_multi checkpoint forms
     D=$BUNDLE/case_${k}_${sz}_${cfg}
     if [ "$(date +%s)" -lt "$DEADLINE" ] && ! "$JULIA_BIN" --startup-file=no tools/dump_inputs.jl "$k" "$sz" "$D" > "$D.dump.log" 2>&1 < /dev/null; then
       for ph in ${phases//,/ }; do

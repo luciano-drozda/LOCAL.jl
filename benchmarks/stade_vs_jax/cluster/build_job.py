@@ -18,7 +18,7 @@ Result: OUTDIR/job.json (the payload), OUTDIR/plan.tsv and OUTDIR/versions.json.
 import argparse, base64, datetime, hashlib, json, os, shutil, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); PKG = os.path.normpath(os.path.join(HERE, ".."))
 sys.path.insert(0, os.path.join(PKG, "gpu"))
-from specs import SZ
+from specs import SZ, SZ_EXTRA
 
 ap = argparse.ArgumentParser()
 ap.add_argument("out"); ap.add_argument("--stade-dir"); ap.add_argument("--roles", required=True)
@@ -36,7 +36,7 @@ if fplan:
     o.no_stade = not any(r[0] == "stade" for r in fplan); o.no_jax = not any(r[0] == "jax" for r in fplan)
 kernels = o.kernels or (sorted({r[2] for r in fplan}) if fplan else list(SZ))
 for k in kernels:
-    if k not in SZ: sys.exit(f"unknown kernel {k}")
+    if k not in SZ and k not in SZ_EXTRA: sys.exit(f"unknown kernel {k}")
 if not o.no_stade and not o.stade_dir: sys.exit("--stade-dir is required unless --no-stade")
 
 out = os.path.abspath(o.out); B = out + "/bundle"

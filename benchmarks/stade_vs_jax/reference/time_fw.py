@@ -160,7 +160,8 @@ def run_jax(meta, args, roles, warmup, reps, phase):
     for name, fn, a in todo:
         if phase.startswith("diag"):
             import jax_diag
-            res.update(jax_diag.run(jax, fn, a, name, reps=reps, warmup=warmup))
+            short = os.environ.get("BENCH_ADAPT") == "1"   # the footprint is what the study reads here, so 3 timed calls are enough
+            res.update(jax_diag.run(jax, fn, a, name, reps=3 if short else reps, warmup=0 if short else warmup))
             continue
         t0 = time.perf_counter(); r = fn(*a); jax.block_until_ready(r); first = time.perf_counter() - t0
         if name == "primal":
@@ -173,10 +174,15 @@ def run_jax(meta, args, roles, warmup, reps, phase):
             del g
         r = None   # the first result must not stay on the device during the memory calls
         if phase == "time":
-            for _ in range(warmup):
+            nwarm, nrep = warmup, reps
+            if os.environ.get("BENCH_ADAPT") == "1":      # a slow call: 1 warm-up and 5 timed calls, as the STADE runner does
+                t0 = time.perf_counter(); jax.block_until_ready(fn(*a))
+                if time.perf_counter() - t0 > 5:
+                    nwarm, nrep = 0, 5
+            for _ in range(nwarm):
                 jax.block_until_ready(fn(*a))
             ts = []
-            for _ in range(reps):
+            for _ in range(nrep):
                 t0 = time.perf_counter(); jax.block_until_ready(fn(*a)); ts.append(time.perf_counter() - t0)
             res[name] = stats(ts); res[name]["first_call_s"] = first
         elif phase.startswith("thr"):
