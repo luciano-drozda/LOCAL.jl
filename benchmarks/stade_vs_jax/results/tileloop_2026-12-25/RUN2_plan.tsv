@@ -1,0 +1,10 @@
+stade	C	conv3x3	-	mem_primal,mem_adjoint
+stade	A	conv3x3	-	mem_adjoint
+stade	C0	conv3x3	-	mem_primal,mem_adjoint
+stade	A0	conv3x3	-	mem_adjoint
+stade	C	mpnn_gather	-	mem_primal,mem_adjoint
+stade	A	mpnn_gather	-	mem_adjoint
+stade	C	mlp3	-	mem_primal,mem_adjoint
+stade	A	mlp3	-	mem_adjoint
+stade	C	transformer_block	-	mem_primal,mem_adjoint
+stade	A	transformer_block	-	mem_adjoint

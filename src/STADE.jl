@@ -14120,6 +14120,19 @@ function cgen_dead_walk(stmts::AbstractVector, live_out::Set{Symbol}, refs_ok::B
             nb, _ = cgen_dead_walk(s.args[2].args, head, refs_ok; droppable)
             push!(out, Expr(:for, s.args[1], Expr(:block, nb...)))
             live = head
+        elseif s isa Expr && s.head === :while && length(s.args) == 2 && s.args[2] isa Expr && s.args[2].head === :block
+            # like `for`: what is live at the head is what the loop exit, the condition and the next pass read (no `break` or `continue` exists here)
+            cnd = cgen_dead_syms!(s.args[1], Set{Symbol}())
+            whead = union(live, cnd)
+            while true
+                _, bin = cgen_dead_walk(s.args[2].args, whead, refs_ok; droppable)
+                wnext = union(live, cnd, bin)
+                wnext == whead && break
+                whead = wnext
+            end
+            nb, _ = cgen_dead_walk(s.args[2].args, whead, refs_ok; droppable)
+            push!(out, Expr(:while, s.args[1], Expr(:block, nb...)))
+            live = whead
         elseif s isa Expr && (s.head === :if || s.head === :elseif) && length(s.args) >= 2 && s.args[2] isa Expr && s.args[2].head === :block &&
                (length(s.args) == 2 || (length(s.args) == 3 && s.args[3] isa Expr && s.args[3].head in (:block, :elseif)))
             tb, tl = cgen_dead_walk(s.args[2].args, live, refs_ok; droppable)
@@ -14813,6 +14826,13 @@ function cgen_dstack_walk(stmts, env::Dict{Symbol,Any}, lvars::Set{Symbol}, ctx,
             for v in asg; delete!(env, v); end
             nb = cgen_dstack_walk(s.args[2].args, copy(env), union(lvars, Set([s.args[1].args[1]])), ctx, mode)
             push!(out, Expr(:for, Expr(:(=), s.args[1].args[1], cx(s.args[1].args[2])), Expr(:block, nb...)))
+        elseif s isa Expr && s.head === :while && length(s.args) == 2 && s.args[2] isa Expr && s.args[2].head === :block
+            # the tile loop of a private kernel: without this branch its stores count as reads and every stack of the kernel keeps its full size
+            cgen_dstack_reads!(s.args[1], env, lvars, ctx)
+            asg = cgen_dstack_assigned!(s.args[2], Set{Symbol}())
+            for v in asg; delete!(env, v); end
+            nb = cgen_dstack_walk(s.args[2].args, copy(env), lvars, ctx, mode)
+            push!(out, Expr(:while, cx(s.args[1]), Expr(:block, nb...)))
         elseif s isa Expr && (s.head === :if || s.head === :elseif) && length(s.args) >= 2
             cgen_dstack_reads!(s.args[1], env, lvars, ctx)
             asg = cgen_dstack_assigned!(s, Set{Symbol}())

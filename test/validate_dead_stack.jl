@@ -66,16 +66,16 @@ function ds_args(sd)
     return Any[R(n), R(n), R(n * m), R(n * m), R(m), R(m), R(m), R(m), zeros(m * n + m), zeros(m), n, m]
 end
 
-function ds_run(src::String, args; dead::Int = 1, run::Bool = true, init::Bool = true, initsrc::String = "")
+function ds_run(src::String, args; dead::Int = 1, run::Bool = true, init::Bool = true, initsrc::String = "", private::Bool = false)
     con_init!()
-    return Base.invokelatest(ds_run_body, src, args, dead, run, init, initsrc)
+    return Base.invokelatest(ds_run_body, src, args, dead, run, init, initsrc, private)
 end
-function ds_run_body(src::String, args, dead::Int, run::Bool, init::Bool, initsrc::String)
+function ds_run_body(src::String, args, dead::Int, run::Bool, init::Bool, initsrc::String, private::Bool)
     # cgen_dead_pops (v0.4.55) deletes the same unread stack stores before cgen_dead_stack_apply runs; it is switched off so that these checks see the pass they test
     ENV["STADE_DEAD_POPS"] = "0"
     Main.CUDA.MAXT[] = name -> 1024
     cuda = STADE.cgen_backend_cuda()
-    kw = (warp_atomics = false, shared_private = false, split_reduce = 0, contraction = 0, reuse_stored = 0, dead_stack = dead)
+    kw = (warp_atomics = false, shared_private = private, split_reduce = 0, contraction = 0, reuse_stored = 0, dead_stack = dead)
     # the init host is what tells the pass that the arrays are STADE's own stacks
     pinit = STADE.stade_gpu(Meta.parse(isempty(initsrc) ? DS_INIT : initsrc), cuda; kw...)
     plan = STADE.stade_gpu(Meta.parse(src), cuda; kw..., init_hosts = init ? Dict{Symbol,Expr}(pinit.host.args[1].args[1] => pinit.host) : nothing)
@@ -130,14 +130,14 @@ const DS_INIT = """function initstacks_ds_f(n, m)
 end
 """
 
-function ds_run_c(src::String, initsrc::String, args; level::Int = 2)
+function ds_run_c(src::String, initsrc::String, args; level::Int = 2, private::Bool = false)
     con_init!()
-    return Base.invokelatest(ds_run_c_body, src, initsrc, args, level)
+    return Base.invokelatest(ds_run_c_body, src, initsrc, args, level, private)
 end
-function ds_run_c_body(src::String, initsrc::String, args, level::Int)
+function ds_run_c_body(src::String, initsrc::String, args, level::Int, private::Bool)
     Main.CUDA.MAXT[] = name -> 1024
     cuda = STADE.cgen_backend_cuda()
-    kw = (warp_atomics = false, shared_private = false, split_reduce = 0, contraction = 0, reuse_stored = 0, dead_stack = level)
+    kw = (warp_atomics = false, shared_private = private, split_reduce = 0, contraction = 0, reuse_stored = 0, dead_stack = level)
     pinit = STADE.stade_gpu(Meta.parse(initsrc), cuda; kw...)
     plan = STADE.stade_gpu(Meta.parse(src), cuda; kw..., init_hosts = Dict{Symbol,Expr}(pinit.host.args[1].args[1] => pinit.host))
     ihost = STADE.cgen_shrink_stacks(pinit.host, plan.dead_stacks, plan.compact_stacks)
@@ -191,6 +191,76 @@ function ds_compact_checks()
     return bad
 end
 
+# --- a private kernel (v0.11.0): its body is a `while` over tiles. A layer that adds into a bias of length 2 from every row gets a private variant, and the
+# same kernel stores to the two stacks. The stack pass and the dead-scalar pass must see through the loop.
+const DS_PRIV = """function ds_f(x, xb, w, wb, b, bb, y, yb, s_stack, t_stack, n, m)
+    s = 0.0
+    sb = 0.0
+    k = 0
+    for j = 1:m
+        k = mod(j - 1, 2) + 1
+        s = b[k]
+        for i = 1:n
+            s = s + w[(i - 1) * m + j] * x[i]
+        end
+        __idx_s_stack_2 = m * n + ((j - 1) + 1)
+        s_stack[__idx_s_stack_2] = s
+    end
+    for j = m:-1:1
+        k = mod(j - 1, 2) + 1
+        s = b[k]
+        for i = 1:n
+            s = s + w[(i - 1) * m + j] * x[i]
+            __idx_s_stack_1 = ((j - 1) + (i - 1) * m) + 1
+            s_stack[__idx_s_stack_1] = s
+        end
+        __idx_t_stack_1 = (j - 1) + 1
+        t_stack[__idx_t_stack_1] = s * 2.0
+        sb = (0.5 * (1.0 + sign(s))) * yb[j]
+        bb[k] = bb[k] + sb
+    end
+    for j = 1:m
+        __idx_s_stack_0 = m * n + ((j - 1) + 1)
+        s = s_stack[__idx_s_stack_0]
+        y[j] = max(s, 0.0)
+    end
+    return nothing
+end
+"""
+
+# n = 4 inputs, m = 200 rows, a bias of length 2: the launch has 100 threads for each bias element, so the host picks the private kernel
+function ds_priv_args(sd)
+    r = Random.Xoshiro(sd)
+    n, m = 4, 200
+    R(k) = STADE.val_randn(r, k)
+    return Any[R(n), R(n), R(n * m), R(n * m), R(2), R(2), R(m), R(m), zeros(m * n + m), zeros(m), n, m]
+end
+
+function ds_private_checks()
+    bad = 0
+    check(ok, msg) = (println(rpad(ok ? "ok" : "FAIL", 6), msg); ok || (bad += 1))
+    args = ds_priv_args(1)
+    a = ds_run(DS_PRIV, args; dead = 1, private = true)
+    ran = copy(Main.CUDA.LAUNCHED)
+    b = ds_run(DS_PRIV, args; dead = 0, private = true)
+    cpu = ds_cpu(DS_PRIV, args)
+    pk(r) = [v for (name, v) in r.kernels if endswith(name, "_p!") || endswith(name, "_p")]
+    acc(v, name) = length(findall(name * "[", v))
+    check(length(pk(a)) == 1 && any(l -> occursin(r"_p!?$", l), ran), "private: the kernel has a private variant and the host launched it ($(join(ran, ", ")))")
+    check(length(pk(a)) == 1 && occursin("while ", pk(a)[1]), "private: its body is a tile loop")
+    total(r, name) = sum(acc(v, name) for v in values(r.kernels))
+    check(length(pk(b)) == 1 && acc(pk(b)[1], "s_stack") == 1 && acc(pk(b)[1], "t_stack") == 1, "private: with dead_stack = 0 the private kernel has both stores")
+    check(length(pk(a)) == 1 && acc(pk(a)[1], "s_stack") == 0 && acc(pk(a)[1], "t_stack") == 0 && total(a, "s_stack") == 2 && total(a, "t_stack") == 0,
+          "private: the unread stores are deleted in the plain and in the private kernel; the kept store and its read stay")
+    check(a.plan.dead_stacks == [:t_stack], "private: plan.dead_stacks is [:t_stack] (got $(a.plan.dead_stacks))")
+    check(all(!occursin("__idx_t_stack_1", v) && !occursin("__idx_s_stack_1", v) for v in values(a.kernels)), "private: no index of a deleted store is left")
+    check(ds_relerr(a.outs, cpu) <= 1e-12 && ds_relerr(a.outs, b.outs) <= 1e-12, "private: the outputs agree with the CPU run and with dead_stack = 0")
+    check(isempty(a.conflicts) && ds_changed(a.outs, args) > 0, "private: no conflict, $(ds_changed(a.outs, args)) elements changed")
+    c2 = ds_run_c(DS_PRIV, DS_INIT, args; level = 2, private = true)
+    check(c2.sizes == (200, 1) && ds_relerr(c2.outs, cpu) <= 1e-12, "private: the allocation shrinks to the kept region $(c2.sizes) and the outputs agree")
+    return bad
+end
+
 function ds_unit_checks()
     bad = 0
     check(ok, msg) = (println(rpad(ok ? "ok" : "FAIL", 6), msg); ok || (bad += 1))
@@ -228,6 +298,7 @@ function ds_unit_checks()
         check(isempty(c1.conflicts), "$label: the shim reports no conflict")
     end
     bad += ds_compact_checks()
+    bad += ds_private_checks()
     return bad
 end
 
@@ -249,6 +320,8 @@ function validate_dead_stack(; phases = (:units, :sabotage), slice = 1:typemax(I
             ("a local scalar may stand in an index formula", "            x in lvars || (ok[] = false)\n", ""),
             ("a prefix may differ between the accesses of one stack", "(length(ps) == 1 && !(:NOSPLIT in ps)) || continue", ""),
             ("the allocation prefix may differ from the formula prefix", "if cgen_dstack_inline_all(sub, idefs) == ph", "if true"),
+            ("the stack pass does not walk a tile loop", "nb = cgen_dstack_walk(s.args[2].args, copy(env), lvars, ctx, mode)\n            push!(out, Expr(:while, cx(s.args[1]), Expr(:block, nb...)))", "push!(out, s); cgen_dstack_reads!(s.args[2], env, lvars, ctx)"),
+            ("the dead-scalar pass does not walk a tile loop", "nb, _ = cgen_dead_walk(s.args[2].args, whead, refs_ok; droppable)\n            push!(out, Expr(:while, s.args[1], Expr(:block, nb...)))", "push!(out, s)"),
             ("a host scalar assigned twice may stand in an index formula", "        isempty(rs) && return true\n        (length(rs) == 1 && depth < 8 && rs[1] !== :loop) || return false\n", "        return true\n"),
         ]
         mktempdir() do tmp
