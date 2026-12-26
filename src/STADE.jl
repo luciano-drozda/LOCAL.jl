@@ -22341,8 +22341,9 @@ function agen_ckpt_adjoint_(expr::Expr, independents::Union{Vector{Symbol},Nothi
         kpk = parse_override_indep_dep(parse_kernel(kp), independents, dependents)
         found = agen_fp_detect(kp, kpk.sig.kinds; kernel = kpk)
         if isempty(found)
-            raw = hvp ? agen_hvp_unrolled(kp; independents = independents, dependents = dependents, keep_push_pop = false, fuse_ii_loops = false) :
-                        agen_adjoint_unrolled(kp; independents = independents, dependents = dependents, keep_push_pop = false, fuse_ii_loops = false, primal_outputs = primal_outputs)
+            # the workers, not agen_*_unrolled: `kp` holds the `__ck_` names, which the reserved-name guard of those entries refuses
+            raw = hvp ? stade_hvp_(kp, independents, dependents, false, false) :
+                        stade_adjoint_(kp, independents, dependents, false, false, primal_outputs, false)
         else
             # a solve loop in the kernel: the fixed-point reverse of the strip-mined kernel, with the one-slot tape of each instance
             why = unique(vcat([agen_fp_refusal(d) for d in found]...))
