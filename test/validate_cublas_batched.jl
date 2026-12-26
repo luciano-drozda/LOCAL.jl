@@ -175,7 +175,7 @@ function validate_cublas_batched(; phases = (:units, :sabotage), slice = 1:typem
             ("stade_gpu does not pass keep_forward on", "keep_forward, cublas_batched, conv_gather = conv_gather && p === Float64, prec = p))", "cublas_batched, conv_gather = conv_gather && p === Float64, prec = p))"),
             ("the adjoint stage ignores cublas_batched", "cgen_cublas_forward_plan(fst.desc, fst.scratch[1], minwork; batched, prec)", "cgen_cublas_forward_plan(fst.desc, fst.scratch[1], minwork; prec)"),
             ("the forward plan ignores cublas_batched", "cgen_cublas_forward_plan(d, sc, cublas; beta = 0.0, batched = cublas_batched, prec)", "cgen_cublas_forward_plan(d, sc, cublas; beta = 0.0, prec)"),
-            ("stade_cuda does not pass the keywords on", r"(stade_gpu\(expr, cgen_backend_cuda\(\); [^\n]*?)keep_forward, cublas_batched, ", s"\\1"),
+            ("stade_cuda does not pass the keywords on", r"(stade_gpu\(expr, cgen_backend_cuda\(\); [^\n]*?)keep_forward, cublas_batched, ", s"\1"),
             ("the Float32 plan calls the Float64 routine", "prec === Float32 ? :cublasSgemmStridedBatched : nothing", "prec === Float32 ? :cublasDgemmStridedBatched : nothing"),
             ("a precision without a batched routine gets the Float64 routine", "prec === Float32 ? :cublasSgemmStridedBatched : nothing", "prec === Float32 ? :cublasSgemmStridedBatched : :cublasDgemmStridedBatched"),
             ("stade_gpu does not pass the precision on", "conv_gather = conv_gather && p === Float64, prec = p))", "conv_gather = conv_gather && p === Float64))"),

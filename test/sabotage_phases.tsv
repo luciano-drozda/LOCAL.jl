@@ -101,7 +101,6 @@ validate_reuse_stored.jl	the forward kernel may write an array the sum reads	1
 validate_reuse_stored.jl	the keyword is not tested	1
 validate_reuse_stored.jl	the scalars of the sum may be defined differently	1
 validate_reuse_stored.jl	the stored array may be written twice	1
-validate_reuse_stored.jl	the stored index may be an expression and the function may read more than the sum	1
 validate_reuse_stored.jl	the sum may be assigned after the store	1
 validate_reuse_stored.jl	the sums may differ	1
 validate_reuse_stored.jl	the thread guards may differ	1

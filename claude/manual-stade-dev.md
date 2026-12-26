@@ -3291,5 +3291,12 @@ V100 result of level 6 on the multigrid adjoint (`mg2d_poisson`, Float32, jobs 2
 
 **v0.11.3: the anchor checker reads every way a sabotage case is written.** `validate_sabotage_anchors.jl` read only tuples of exactly three strings, in files with the words "anchor found". Eight stale cases passed it: six in `validate_fixedpoint.jl` and two in `validate_fixedpoint_gpu_cpu.jl`. It now also reads longer tuples, lists of `(old, new)` edits, anchors held in a variable and direct sabotage calls, in every file that rewrites `src/STADE.jl`. The number of cases that it reads went from 793 to 895. All eight cases now have a current anchor. For each one, the validator passes on the clean source and fails on the sabotaged source.
 
+**v0.11.4: a broken sabotage case no longer counts as caught.** One `rome` job ran the full CPU suite and all opt-in sabotage phases, 199 tasks in total. No case was "NOT CAUGHT". Triage of the runs that stopped without a failed check found these problems.
+
+- One replacement in `validate_cublas_batched.jl` wrote a literal `\1`, so the sabotaged copy did not parse. `sab_read` counted this as caught. It now returns "not caught" when the sabotaged copy does not load.
+- One case in `validate_reuse_stored.jl` removed three conditions together. It is now three cases. The purity condition had no check, because no source that parses can reach it. A direct check now covers it.
+- One hazard in `validate_battle_while.jl` expected the wrong result. STADE turns a counter that the loop does not read into an atomic add. The hazard now reads the counter in the loop.
+- Five fold cases in `validate_gather_stencil.jl` stopped without a failed check in the big job. In a later job on the same Julia version, a failed check caught all five. The cause of the first result is not known.
+
 A second defect was in a draw, not in an anchor. The `uc_zinit` case of `validate_inactive_read.jl` needs a loop that runs zero times. The draw from `int_lo = 0` gave `maxit = 2`, so the sabotage was not caught. The test now also pins `maxit = 0` (`IR_ZERO_PIN`). Rule: do not use a random draw for a property that a test must reach. Pin it.
 

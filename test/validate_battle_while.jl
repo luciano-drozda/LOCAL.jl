@@ -20,7 +20,8 @@ const BW_HAZARD = [
     ("set only inside the while, read after", k -> ("    r$k = x[i1]\n    while r$k > tol\n        r$k = 0.5 * r$k\n        q$k = r$k\n    end\n    y[i1] = y[i1] + q$k\n", "    q$k = 0.0\n")),
     ("condition reads the next element", k -> ("    y[i1] = x[i1]\n    r$k = x[i1]\n    while r$k > y[i1 + 1]\n        r$k = 0.5 * r$k\n    end\n    z[i1] = z[i1] + r$k\n", "")),
     ("previous element read", k -> ("    r$k = x[i1]\n    while r$k > tol\n        r$k = 0.5 * r$k\n    end\n    z[i1] = r$k + z[i1 - 1]\n", "")),
-    ("outer counter", k -> ("    r$k = x[i1]\n    while r$k > tol\n        r$k = 0.5 * r$k\n        t$k = t$k + 1.0\n    end\n    y[i1] = y[i1] + r$k\n", "    t$k = 0.0\n")),
+    # the counter is read in the iteration that advances it; a counter that nothing reads there is a reduction and offloads with an atomic add
+    ("outer counter read in the iteration", k -> ("    r$k = x[i1]\n    while r$k > tol\n        r$k = 0.5 * r$k\n        t$k = t$k + 1.0\n    end\n    y[i1] = y[i1] + r$k + t$k\n", "    t$k = 0.0\n")),
     ("condition reads an undefined local", k -> ("    r$k = x[i1]\n    while u$k > tol\n        r$k = 0.5 * r$k\n        u$k = r$k\n    end\n    u$k = x[i1]\n    y[i1] = y[i1] + r$k\n", "    u$k = 1.0\n")),
     ("neighbour read in the body", k -> ("    r$k = x[i1]\n    while r$k > tol\n        r$k = 0.5 * r$k + 0.0 * y[i1 + 1]\n    end\n    y[i1] = r$k\n", "")),
 ]

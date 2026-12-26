@@ -256,6 +256,9 @@ function rs_direct_checks()
     # a thread index defined differently
     pbad = merge(parts_b, (head = :(__tid = (blockIdx()).x * (blockDim()).x + (threadIdx()).x),))
     check(STADE.cgen_reuse_match(info_f, kdefs, blk, bs, defs_b, sub_b, pbad) === nothing, "direct: another thread index is refused")
+    # a stored function that STADE does not know to be pure: no source that parses holds one, so the forward kernel is edited here
+    kd3 = Dict{Symbol,Expr}(k => STADE.cgen_reuse_replace(v, :(tanh(s)), :(unknown_call(s))) for (k, v) in kdefs)
+    check(kd3[info_f.base] != kdefs[info_f.base] && STADE.cgen_reuse_match(info_f, kd3, blk, bs, defs_b, sub_b, parts_b) === nothing, "direct: a stored function that is not a known pure call is refused")
     # a coarse variant of a kernel
     pname = Symbol(replace(string(info_b.base), r"!$" => "_p!"))
     cname = Symbol(replace(string(info_b.base), r"!$" => "_c!"))
@@ -287,7 +290,9 @@ function validate_reuse_stored(; phases = (:units, :sabotage), slice = 1:typemax
             ("the thread indexes may differ", "cgen_reuse_subst(parts_f.head, sub_f) == cgen_reuse_subst(parts_b.head, sub_b) || return nothing", "true"),
             ("the sums may differ", "Any[cgen_reuse_subst(rf[bf.k], sub_f), cgen_reuse_subst(rf[bf.k+1], sub_f)] == blockstmts_b || return nothing", "true"),
             ("the scalars of the sum may be defined differently", "        cgen_reuse_subst(defs_f[u], sub_f) == cgen_reuse_subst(defs_b[u], sub_b) || return nothing\n", ""),
-            ("the stored index may be an expression and the function may read more than the sum", "(idx isa Symbol && cgen_split_vars(F) == Set([v]) && cgen_dead_pure(F, true)) || return nothing", "true"),
+            ("the stored index may be an expression", "(idx isa Symbol && cgen_split_vars(F) == Set([v]) && cgen_dead_pure(F, true)) || return nothing", "(cgen_split_vars(F) == Set([v]) && cgen_dead_pure(F, true)) || return nothing"),
+            ("the function may read more than the sum", "(idx isa Symbol && cgen_split_vars(F) == Set([v]) && cgen_dead_pure(F, true)) || return nothing", "(idx isa Symbol && cgen_dead_pure(F, true)) || return nothing"),
+            ("the function may have an effect", "(idx isa Symbol && cgen_split_vars(F) == Set([v]) && cgen_dead_pure(F, true)) || return nothing", "(idx isa Symbol && cgen_split_vars(F) == Set([v])) || return nothing"),
             ("the sum may be assigned after the store", "    any(x -> cgen_reuse_assigns(x, v), after) && return nothing\n", ""),
             # no sabotage case for `length(stores) == 1`: without it the case "a second store that reads the sum" is still refused, by a guard that I did not isolate
             ("the stored array may be written twice", "    count(x -> cgen_reuse_writes!(x, Set{Symbol}()) ∋ hname, rf) == 1 || return nothing\n", ""),

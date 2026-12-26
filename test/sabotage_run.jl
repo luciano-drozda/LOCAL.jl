@@ -6,7 +6,9 @@
 #   sab_read(script)        runs the sabotaged script in a fresh Julia process and returns its output. The first line that starts with
 #                           "FAIL" ends the run ("RESULT 1" is returned): the case is caught and the checks after it add nothing.
 #                           A run that never prints FAIL is read to the end, so a case that is NOT caught still runs every check.
-#                           SAB_NOFF=1 reads to the end in every case.
+#                           SAB_NOFF=1 reads to the end in every case. A run that stops with an error gives "ERR", which the callers
+#                           count as caught. A copy of STADE.jl that does not load is the exception: it gives "RESULT 0", so the case is
+#                           not caught, because a broken replacement tests no guard.
 #   sab_phase_sum(file, label, fs)
 #                           runs the check phases `fs` of one test file. When sabotage_phases.tsv names the phase that catches
 #                           (file, label), only that phase runs. A case without an entry runs every phase, and SAB_ALL_PHASES=1
@@ -17,11 +19,18 @@
 # that no longer catches it, and the case then shows up as NOT CAUGHT.
 isdefined(@__MODULE__, :sab_read) || begin
 
+# true when the file that the script includes first (the sabotaged copy) stopped with an error while it loaded
+function sab_load_failed(script::String, errors::String)
+    m = match(r"include\(\"((?:[^\"\\]|\\.)*)\"\)", script)
+    return m !== nothing && occursin("in expression starting at " * m.captures[1] * ":", errors)
+end
+
 function sab_read(script::String)
     noff = get(ENV, "SAB_NOFF", "") == "1"
     buf = IOBuffer()
+    errpath = tempname()
     try
-        proc = open(Base.pipeline(`$(Base.julia_cmd()) --startup-file=no -e $script`; stderr = devnull))
+        proc = open(Base.pipeline(`$(Base.julia_cmd()) --startup-file=no -e $script`; stderr = errpath))
         for l in eachline(proc)
             startswith(l, "SABMAP") && println(l)
             if !noff && startswith(l, "FAIL")
@@ -31,9 +40,15 @@ function sab_read(script::String)
             println(buf, l)
         end
         wait(proc)
-        success(proc) || return "ERR"
+        if !success(proc)
+            sab_load_failed(script, read(errpath, String)) || return "ERR"
+            println("FAIL  the sabotaged copy of STADE.jl does not load: the replacement is broken")
+            return "RESULT 0\n"
+        end
     catch
         return "ERR"
+    finally
+        rm(errpath; force = true)
     end
     return String(take!(buf))
 end

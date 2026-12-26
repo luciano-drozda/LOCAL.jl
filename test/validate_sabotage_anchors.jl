@@ -11,8 +11,12 @@
 #   - a direct call of a function whose name starts with "sab", with the anchor and the replacement as string literals.
 # An anchor in an edit list can be a variable that holds one string literal. A computed anchor (join, interpolation) is not checked.
 #
+# It also checks the shared runner (sabotage_run.jl): a sabotaged copy that does not load must not count as caught.
+#
 # Run:  julia validate_sabotage_anchors.jl
 # Exit code 0 when every anchor matches the expected number of times (one, except where the validator asks for another count), 1 otherwise.
+
+include(joinpath(@__DIR__, "sabotage_run.jl"))
 
 # names bound to one string literal in a file (`nothing` when a name gets two different strings)
 function sab_collect_strings!(env, ex)
@@ -130,7 +134,17 @@ function validate_sabotage_anchors(dir::String = @__DIR__)
     check(one("x = [(\"two\", \"d\$(1)\", \"e\")]").ncases == 0, "synthetic: an interpolated string is not an anchor")
     check(one("x = [(\"s\", \"a\", \"b\")]").ncases == 0, "synthetic: a string shorter than 8 characters is not an anchor")
 
-    # 2. the real files against the real STADE.jl
+    # 2. the runner of the sabotaged scripts: a copy that does not load is not a caught case, an error in a check is one
+    mktempdir() do tmp
+        broken = joinpath(tmp, "broken.jl"); write(broken, "function f(\n")
+        sound = joinpath(tmp, "sound.jl"); write(sound, "g() = 1\n")
+        # the runner prints a FAIL line for this case, which would read as a failure of this file
+        out = redirect_stdout(() -> sab_read("include($(repr(broken)))\nprintln(\"RESULT 1\")"), devnull)
+        check(out == "RESULT 0\n", "runner: a sabotaged copy that does not load is not caught")
+        check(sab_read("include($(repr(sound)))\nmissing_function()") == "ERR", "runner: an error after the copy has loaded is a catch")
+    end
+
+    # 3. the real files against the real STADE.jl
     names = sort(filter(f -> startswith(f, "validate_") && endswith(f, ".jl") && f != "validate_sabotage_anchors.jl", readdir(dir)))
     files = [f => read(joinpath(dir, f), String) for f in names]
     real = sab_problems(stade, files)
@@ -146,7 +160,7 @@ function validate_sabotage_anchors(dir::String = @__DIR__)
         check(occursin("\"$label\"", text), "the excluded case \"$label\" is still in $f")
     end
 
-    # 3. a sabotage of the test itself: a copy of STADE.jl without one anchor must be reported
+    # 4. a sabotage of the test itself: a copy of STADE.jl without one anchor must be reported
     victim = nothing
     for (name, text) in files
         cases = sab_file_cases(text)
