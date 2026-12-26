@@ -106,7 +106,8 @@ if grep -q '^jax' "$BUNDLE/plan.tsv"; then
     DT=float64; case $cfg in J32*) DT=float32;; esac
     XF=""; case $cfg in *a0) XF="--xla_gpu_autotune_level=0";; esac
     JV="JAX_SORTED=1 JAX_DST_INPUT=1"; case $cfg in Jo*) JV="JAX_SORTED=0 JAX_DST_INPUT=0";; Js*) JV="JAX_SORTED=1 JAX_DST_INPUT=0";; Jd*) JV="JAX_SORTED=0 JAX_DST_INPUT=1";; esac   # mpnn_gather forms
-    case $cfg in Jn) JV="$JV JAX_CKPT=none BENCH_ADAPT=1";; Jp) JV="$JV JAX_CKPT=step BENCH_ADAPT=1";; Jk*) JV="$JV JAX_CKPT=nested JAX_CKPT_K=${cfg#Jk} BENCH_ADAPT=1";; esac   # burgers2d_multi checkpoint forms
+    base=${cfg%M}; [ "$base" = "$cfg" ] || JV="$JV XLA_PYTHON_CLIENT_MEM_FRACTION=0.97"   # a config that ends in M may use 97 % of the device (the default is 75 %)
+    case $base in Jn) JV="$JV JAX_CKPT=none BENCH_ADAPT=1";; Jp) JV="$JV JAX_CKPT=step BENCH_ADAPT=1";; Jk*) JV="$JV JAX_CKPT=nested JAX_CKPT_K=${base#Jk} BENCH_ADAPT=1";; esac   # burgers2d_multi checkpoint forms
     D=$BUNDLE/case_${k}_${sz}_${cfg}
     if [ "$(date +%s)" -lt "$DEADLINE" ] && ! "$JULIA_BIN" --startup-file=no tools/dump_inputs.jl "$k" "$sz" "$D" > "$D.dump.log" 2>&1 < /dev/null; then
       for ph in ${phases//,/ }; do

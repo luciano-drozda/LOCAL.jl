@@ -37,7 +37,7 @@ function bench_sizes(name)
     elseif name in ("burgers2d_multi", "burgers2d_multi_inline")
         # labels nN_pP_ckC: N cells per direction, P pairs of steps, segment length C (0: no checkpoint argument)
         t["small"] = (n = 7, npairs = 3, ck = 0); t["tiny"] = (n = 8, npairs = 4, ck = 0); t["tiny_ck3"] = (n = 8, npairs = 4, ck = 3); t["gate"] = (n = 16, npairs = 24, ck = 0)   # gate: the CPU checks of tools/test_checkpoint_gates.sh
-        for n in (512, 1024, 2048), p in (16, 32, 48, 56, 64, 100, 400, 480, 520, 800, 960, 1600, 6400, 12800, 25600), c in (0, 1, 2, 3, 5, 10, 20, 40, 80, 160, 320)
+        for n in (128, 512, 1024, 2048), p in (16, 32, 48, 56, 64, 100, 400, 480, 520, 800, 960, 1600, 6400, 12800, 25600), c in (0, 1, 2, 3, 5, 10, 20, 40, 80, 160, 320)
             t["n$(n)_p$(p)_ck$(c)"] = (n = n, npairs = p, ck = c)
         end
     elseif name in ("conv_b1", "conv_b4", "conv_b8", "conv_b4i", "conv_b8i")

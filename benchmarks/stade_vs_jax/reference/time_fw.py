@@ -217,6 +217,7 @@ def run_jax(meta, args, roles, warmup, reps, phase):
         st = jax.devices()[0].memory_stats() or {}
         res["peak_mb"] = st.get("peak_bytes_in_use", 0) / 1e6
         res["pool_mb"] = st.get("pool_bytes", 0) / 1e6
+        res["bytes_limit_mb"] = st.get("bytes_limit", 0) / 1e6   # what the allocator may use: XLA_PYTHON_CLIENT_MEM_FRACTION of the device (default 0.75)
     res["device"] = str(jax.devices()[0])
     return res
 
