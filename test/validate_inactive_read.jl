@@ -17,7 +17,7 @@
 # Part 1 counts the per-site decisions per variable, with the independents restricted and with the defaults (shapes that must keep their snapshots keep them).
 # Part 2 checks the restricted-independents adjoint on the independent components against (a) a central finite difference along a random direction,
 #   (b) the default-independents adjoint, (c) the exact tangent-adjoint dot-product identity, (d) the HVP against a finite difference of the adjoint,
-#   in both stack modes, with and without fuse_ii_loops, with a zero-trip draw (int_lo = 0). No device is used.
+#   in both stack modes, with and without fuse_ii_loops, with a draw from int_lo = 0 (and a pinned zero-trip draw, IR_ZERO_PIN). No device is used.
 isdefined(@__MODULE__, :STADE) || include(joinpath(dirname(@__DIR__), "src", "STADE.jl"))
 include(joinpath(@__DIR__, "sabotage_run.jl"))
 using Random
@@ -56,6 +56,8 @@ const IR_PIN = Dict(
     "ir_mg2d_cycle_3" => (pin = Dict(:n1 => 7, :nu1 => 2, :nu2 => 1), fr = Dict(:h1 => (0.05, 0.2), :w => (0.5, 1.0)), grow = 81 + 8),
     "ir_mg2d_solve_3" => (pin = Dict(:n1 => 7, :nu1 => 2, :nu2 => 1, :maxit => 3), fr = Dict(:h1 => (0.05, 0.2), :w => (0.5, 1.0), :tol => (1e-30, 1e-29)), grow = 81 + 8),
 )
+# A pinned draw with a loop that runs zero times. A draw from int_lo = 0 need not hold one: uc_zinit drew maxit = 2, so the initial value of `g` was never needed.
+const IR_ZERO_PIN = Dict("uc_zinit" => Dict(:maxit => 0))
 
 # plan = nothing: fusing off, a condition reads nothing; :all: every condition read kept (what the fusing pass is classified from); a Dict: that ii plan.
 # A plan is keyed by objectid of the statement vectors, so build it from the same parsed kernel that is counted: use ir_counts_kernel.
@@ -306,6 +308,11 @@ function validate_inactive_read(; verbose = true, only = String[], report = fals
                 STADE.stade_generate_baseline_file(path; yaml_path = yp, int_pin = pin.pin, float_range = pin.fr, grow_max = pin.grow)
             end
             ir_check(nm, path, c.indep, get(c, :dep, nothing), lo, yp, say)
+        end
+        if haskey(IR_ZERO_PIN, nm)
+            yp = joinpath(tmp, "$nm.zero.yaml")
+            STADE.stade_generate_baseline_file(path; yaml_path = yp, int_lo = 3, int_hi = 5, int_pin = IR_ZERO_PIN[nm])
+            ir_check(nm, path, c.indep, get(c, :dep, nothing), "zero-trip", yp, say)
         end
     end
     verbose && println("validate_inactive_read: $(checks - bad)/$checks ok")

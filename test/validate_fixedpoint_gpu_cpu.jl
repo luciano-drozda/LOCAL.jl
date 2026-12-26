@@ -60,8 +60,8 @@ function validate_fixedpoint_gpu_cpu(; verbose = true, only = String[], sabotage
         # No case for the CUDA dead-stack pass on a fixed-point adjoint: it deletes only the `*_stack` arrays an initstacks host allocates, fp_info is not one,
         # and the adjoint is one function holding both the record and the replay, so running the pass there changes nothing (an equivalent mutant, four kernels checked).
         cases = [
-            ("the stage does not put the raise back", "    host = cgen_fp_raise_append(host, backend.allowscalar_macro)\n", "", ["fp_slow_linear"]),
-            ("the JACC stage does not put the raise back", "    host = cgen_fp_raise_append(host, jgen_default_allowscalar_macro())\n", "", ["fp_slow_linear"]),
+            ("the stage does not put the raise back", "    host = cgen_guard_prepend(cgen_fp_raise_append(host, backend.allowscalar_macro), expr)\n", "    host = cgen_guard_prepend(host, expr)\n", ["fp_slow_linear"]),
+            ("the JACC stage does not put the raise back", "    host = cgen_guard_prepend(cgen_fp_raise_append(host, jgen_default_allowscalar_macro()), expr)\n", "    host = cgen_guard_prepend(host, expr)\n", ["fp_slow_linear"]),
             ("the ingest keeps the raise of a fixed-point adjoint", " && !cgen_is_fp_raise(s)]", "]", ["fp_scalar_cos"]),
             ("the stage drops the fp_info stores (CUDA)", "dead_scalars && !(split_half in (:fwd, :fixedpoint)) && (expr = cgen_dead_pops(expr, init_hosts))", "dead_scalars && (expr = cgen_dead_pops(expr, init_hosts))", ["fp_scalar_cos"]),
             ("the fixed-point adjoint is not recognised", ":fp_info in expr.args[1].args[2:end] && return :fixedpoint", ":fp_infox in expr.args[1].args[2:end] && return :fixedpoint", ["fp_scalar_cos"]),
