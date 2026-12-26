@@ -7,7 +7,7 @@ Date: 2026-12-26. Node krakengpu1, Tesla V100-PCIE-16GB, Float64. `src/STADE.jl`
 1. **The original kernel does not run well in STADE.** The adjoint runs each cell loop on one GPU thread. At 128×128 cells it is 2,300 to 4,100 times slower than the adjoint of the inline form (below). At 1024×1024 its memory run did not finish in 30 minutes.
 2. **Two-level JAX uses less memory than STADE with checkpoints.** STADE needs 1.8 to 2.0 times as much from 400 step pairs up, and 1.3 to 1.6 times as much at 100.
 3. **STADE with checkpoints uses less memory than JAX with one checkpoint for each step pair:** 2.4 times less at 100 step pairs and 4.8 times less at 400. That JAX form does not fit at 1600.
-4. **STADE's adjoint is faster than two-level JAX** by 25 to 26 % at 100 to 6400 step pairs.
+4. **STADE's adjoint takes 25 to 26 % less time than two-level JAX** at 100 to 6400 step pairs.
 5. **Without checkpoints,** STADE uses one seventh of the memory of JAX without checkpoints, and its adjoint is 5.6 times faster (16 and 32 step pairs).
 
 Items 2 to 5 are for the inline form of the kernel.
