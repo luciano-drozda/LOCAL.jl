@@ -28,6 +28,8 @@ OUT=$BUNDLE/out; mkdir -p "$OUT"
 T0=$(date +%s); DEADLINE=$((T0 + ${JOB_BUDGET_S:-6300}))
 GS="bash $BUNDLE/cluster/gpu_state.sh"
 export STADE_COMMIT KIT_HASH BUNDLE JULIA_BIN
+# a job built with --gpu-wait waits longer for a GPU that another process holds
+[ -f "$BUNDLE/gpu_wait" ] && GPU_WAIT_S=$(cat "$BUNDLE/gpu_wait")
 PROF="bash $BUNDLE/cluster/prof_cmd.sh"
 
 # run_one FW CONFIG KERNEL SIZE PHASE TIMEOUT COMMAND...

@@ -13,7 +13,7 @@ bench_kernel_path(name) = begin
 end
 
 # arrays that a kernel fills as scratch (a different algorithm needs them, the JAX function has none): the parity check seeds them with zero
-bench_scratch(name) = name == "burgers2d_multi" ? Symbol[:un, :vn] : name == "conv3x3w" ? Symbol[:uu, :vv, :mm] : name == "fm_loss" ? Symbol[:feat, :h1, :h2, :h3] : Symbol[]
+bench_scratch(name) = name in ("burgers2d_multi", "burgers2d_multi_inline") ? Symbol[:un, :vn] : name == "conv3x3w" ? Symbol[:uu, :vv, :mm] : name == "fm_loss" ? Symbol[:feat, :h1, :h2, :h3] : Symbol[]
 
 bi_rng(name, size) = MersenneTwister(hash((name, size)) % typemax(Int32))
 bi_u(rng, n, lo, hi) = lo .+ (hi - lo) .* rand(rng, n)
@@ -34,10 +34,10 @@ function bench_sizes(name)
     elseif name in ("heat3d_multi", "heat3d_multi_s")
         t["small"] = (n = 5, npairs = 3)
         t["tiny"] = (n = 4, npairs = 2); t["bench_1e5"] = (n = 46, npairs = 2); t["bench_1e6"] = (n = 100, npairs = 2)
-    elseif name == "burgers2d_multi"
+    elseif name in ("burgers2d_multi", "burgers2d_multi_inline")
         # labels nN_pP_ckC: N cells per direction, P pairs of steps, segment length C (0: no checkpoint argument)
         t["small"] = (n = 7, npairs = 3, ck = 0); t["tiny"] = (n = 8, npairs = 4, ck = 0); t["tiny_ck3"] = (n = 8, npairs = 4, ck = 3); t["gate"] = (n = 16, npairs = 24, ck = 0)   # gate: the CPU checks of tools/test_checkpoint_gates.sh
-        for n in (512, 1024, 2048), p in (16, 32, 64, 100, 400, 1600, 6400, 12800, 25600), c in (0, 1, 2, 3, 5, 10, 20, 40, 80, 160, 320)
+        for n in (512, 1024, 2048), p in (16, 32, 48, 56, 64, 100, 400, 480, 520, 800, 960, 1600, 6400, 12800, 25600), c in (0, 1, 2, 3, 5, 10, 20, 40, 80, 160, 320)
             t["n$(n)_p$(p)_ck$(c)"] = (n = n, npairs = p, ck = c)
         end
     elseif name in ("conv_b1", "conv_b4", "conv_b8", "conv_b4i", "conv_b8i")
@@ -141,9 +141,9 @@ end
 function bench_inputs(name, size)
     sz = bench_sizes(name)[size]
     rng = bi_rng(name, size)
-    if name == "burgers2d_multi"
-        # the fields depend on n only, so every P and segment length starts from the same numbers
-        rng = bi_rng(name, "n$(sz.n)"); N = sz.n^2
+    if name in ("burgers2d_multi", "burgers2d_multi_inline")
+        # the fields depend on n only: every P, segment length and both forms of the kernel start from the same numbers
+        rng = bi_rng("burgers2d_multi", "n$(sz.n)"); N = sz.n^2
         a = Pair{Symbol,Any}[:u => bi_u(rng, N, -1, 1), :v => bi_u(rng, N, -1, 1), :un => zeros(N), :vn => zeros(N), :n => sz.n, :npairs => sz.npairs]
         return sz.ck > 0 ? vcat(a, Pair{Symbol,Any}[:ck => sz.ck]) : a
     end

@@ -474,4 +474,6 @@ def mg2d_poisson(a):
 
 FUNCS = {f.__name__: f for f in (heat3d_step, heat3d_multi, heat1d_multi, wave2d_step, burgers2d_step, burgers2d_multi, swe2d_step, euler2d_step, euler3d_step,
                                  ufv_scatter_step, ufv_gather_step, mlp3, mlp3_push, fm_loss, mpnn_gather, transformer_block, unet2, conv3x3, mg2d_poisson)}
+# the same computation as burgers2d_multi, written without local floats for STADE's GPU stage
+FUNCS["burgers2d_multi_inline"] = burgers2d_multi
 FUNCS["conv3x3w"] = conv3x3

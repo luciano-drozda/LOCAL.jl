@@ -1,4 +1,5 @@
 # Check C1 of PLAN_checkpoint_memory.md: the checkpointed adjoint of burgers2d_multi gives the same bits as the adjoint without checkpoints.
+# The same for burgers2d_multi_inline, whose gradient must also agree with that of burgers2d_multi (relative 1e-13).
 #   julia test_checkpoint_bits.jl
 haskey(ENV, "STADE_SRC") || error("set STADE_SRC to the path of STADE.jl/src/STADE.jl")
 include(joinpath(@__DIR__, "check_kernel.jl"))
@@ -17,10 +18,10 @@ function run_adjoint(r, ints, vals, seed)
     return g
 end
 
-function main()
-    path = bench_kernel_path("burgers2d_multi")
+function one(name)
+    path = bench_kernel_path(name)
     primal = Meta.parse(STADE.io_read_corpus_entry(path) |> string)
-    args = Dict(bench_inputs("burgers2d_multi", "gate"))
+    args = Dict(bench_inputs(name, "gate"))
     vals = Dict(k => v for (k, v) in args if v isa AbstractArray)
     ints = Dict{Symbol,Any}(k => v for (k, v) in args if !(v isa AbstractArray))
     rng = MersenneTwister(7)
@@ -34,8 +35,16 @@ function main()
         g = run_adjoint(r, merge(ints, Dict{Symbol,Any}(:ck => ck)), vals, seed)
         same = all(g[k] == ref[k] for k in keys(ref))
         same || (bad += 1)
-        println(same ? "PASS" : "FAIL", " C1 ck=", ck, same ? "" : " differs by $(maximum(maximum(abs.(g[k] .- ref[k])) for k in keys(ref)))")
+        println(same ? "PASS" : "FAIL", " C1 ", name, " ck=", ck, same ? "" : " differs by $(maximum(maximum(abs.(g[k] .- ref[k])) for k in keys(ref)))")
     end
-    exit(bad == 0 ? 0 : 1)
+    return bad, ref
+end
+
+function main()
+    b1, g1 = one("burgers2d_multi")
+    b2, g2 = one("burgers2d_multi_inline")
+    err = maximum(maximum(abs.(g1[k] .- g2[k])) / maximum(abs, g1[k]) for k in (:ub, :vb))
+    println(err <= 1e-13 ? "PASS" : "FAIL", " C1 the two forms give the same gradient: relative difference ", err)
+    exit(b1 + b2 == 0 && err <= 1e-13 ? 0 : 1)
 end
 main()
