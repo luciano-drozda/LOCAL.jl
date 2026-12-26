@@ -62,10 +62,10 @@ The comparison is v0.11.0 against v0.10.38, median time, configs C and A, 41 cas
 - Dead-array runs of `unet2`: gradient difference 0.
 - Device adjoint and HVP against the CPU, `conv3x3`, `unet2` and `mpnn_gather`: 24 of 24 pass, with the default cap and with one block.
 - Device adjoint and HVP against the CPU, the 21 corpus kernels: 42 of 42 pass.
-- CPU validators on `rome`: 174 tasks, 17 failed. 16 of them also fail with the STADE.jl of v0.10.39. The other one was a repeated sabotage anchor. It is fixed, and the check passed again locally.
+- CPU validators on `rome`: 174 tasks, 17 failed. 15 of them are older than this change. The other two, `validate_inbounds` and `validate_sabotage_anchors`, failed on a repeated sabotage anchor. It is fixed, and both checks passed again locally.
 
-The 16 failures were not investigated. Some need files that the job does not have.
-Others stop on a reserved name in checkpoint code. Those can be real defects.
+v0.11.1 fixes five of the 15: `checkpoint = true` raised an error since v0.9.0. The other ten were not investigated.
+Six of them need files that the job does not have. Three `validate_battle_*` scripts stop on a `BoundsError`. In `validate_inactive_read`, one sabotage case is not caught.
 
 ## Files
 
