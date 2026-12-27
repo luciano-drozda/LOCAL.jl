@@ -42,7 +42,8 @@ function validate_ii_coverage(dir::String = joinpath(@__DIR__, "val-corpus"))
         # liveout_*: an accumulator read after its loop is deferred to the backward position (:mixed), a live-out plain local is not covered
         "liveout_red_nest" => 2, "liveout_red_fused" => 2, "liveout_red_top" => 1, "liveout_local_last" => 0,
         "remat_cross" => 5, "cross_readbefore" => 0, "cross_entry" => 0, "cross_after" => 0, "cross_ifwrite" => 0, "cross_nested" => 0,
-        "cross_branchlocal" => 0, "cross_mixed" => 2, "cross_argread" => 0, "selfrace_conv" => 0, "selfrace_layout" => 0,
+        "cross_branchlocal" => 0, "cross_mixed" => 2, "cross_veto" => 0, "local_before" => 0, "local_carry" => 0, "local_chain" => 0, "local_deps" => 0, "local_depwritten" => 1,
+        "local_iffirst" => 2, "local_linonly" => 0, "local_reuse" => 0, "local_twice" => 0, "cross_argread" => 0, "selfrace_conv" => 0, "selfrace_layout" => 0,
         # baselines added for kernels that had none (measured at the revision that added them)
         "ddp_affine" => 0, "ddp_ambiguous_reduce" => 0, "ddp_batch_hist" => 0, "ddp_branch" => 0, "ddp_ragged" => 0, "ddp_tangent_input" => 0,
         "ddp_twoparam" => 0, "ddp_written_per_sample" => 0, "inl_argexpr" => 0, "inl_arglit" => 0, "mlp1d" => 3, "partialdot" => 0,

@@ -45,15 +45,17 @@ function validate_remat(dir::String = joinpath(@__DIR__, "val-corpus"))
     expected = Dict(
         "remat_shapes" => ["cross(sc)", "head{sc = x[ci] * 2.0}", "w[base + 1]", "w[ci]", "w[ci] * s", "y[t]"],
         "remat_cross" => ["cross(wv)", "cross(wv2)", "cross(xv)", "cross(xv2)", "cross(xv3)", "cross(xv4)",
-                          "head{wv = w[2ci]; xv = x[(t + ci) - 1]}", "head{wv2 = w[b2]; xv2 = x[(t + ci) - 1] * 2.0}",
+                          "head{xv = x[(t + ci) - 1]; wv = w[2ci]}", "head{xv2 = x[(t + ci) - 1] * 2.0; wv2 = w[b2]}",
                           "head{xv3 = x[(t + ci) - 1]}", "head{xv4 = x[t + cj]}", "w[2ci - 1]"],
         "cross_readbefore" => String[], "cross_entry" => String[], "cross_after" => String[],
         "cross_ifwrite" => String[], "cross_nested" => String[], "cross_branchlocal" => String[], "cross_argread" => String[],
-        # `tmp` is loop-local, and its first write is no longer a save site (site-level TBR drops it), so there is nothing to rebuild.
-        # `xv` keeps both of its first-write saves, and its all-or-nothing veto still holds, so the plan is empty.
-        "cross_mixed" => String[],
+        # `tmp` and `xv` are written once per iteration from arrays no one writes: both loops replay them at the head.
+        "cross_mixed" => ["cross(xv)", "cross(xv)", "head{tmp = x[ci] * w[ci]; xv = tmp * 0.5}", "head{xv = x[ci]}"],
+        # `tmp` is written twice: its second write is restored from the first load, and `xv`, which needs `tmp`, keeps both of its
+        # first-write saves. The all-or-nothing veto holds, so no scalar is loop-local here.
+        "cross_veto" => ["x[ci]"],
         "so_tile" => sort(["cross(wv)", "cross(wv)", "cross(xv)", "cross(xv)",
-                           "head{wv = w[(ci - 1) * 2 + 1]; xv = y[t + ci]}", "head{wv = w[(ci - 1) * 2 + 2]; xv = x[t + ci]}",
+                           "head{xv = y[t + ci]; wv = w[(ci - 1) * 2 + 1]}", "head{xv = x[t + ci]; wv = w[(ci - 1) * 2 + 2]}",
                            "w[(ci - 1) * 2 + 1]", "w[(ci - 1) * 2 + 2]", "x[(t + ci) - 1]", "y[(t + ci) - 1]"]),
         "if_scalar_rewrite" => String[],
     )
@@ -147,13 +149,13 @@ function validate_remat(dir::String = joinpath(@__DIR__, "val-corpus"))
     place_line = "in_loop ? get!(first_write, st.lhs, idx) : push!(bad, st.lhs)"
     cover_line = "isfloat(v) && !(v in now) && push!(bad, v)"
     head_line = "head === nothing || append!(exprs, head.args)"
-    rec_line = "rec = haskey(last_def, v) ? (agen_site_key(body, 0), key1, last_def[v]) : (nothing, key1, nothing)"
+    rec_line = "defs = get(heads, v, nothing)"
     sab_text = [
         ("cross: a nested write in a writing body is ignored", [(nested_line, "")], "cross_nested"),
         ("cross: neither a nested write nor an uncovered read is checked", [(nested_line, ""), (cover_line, "")], "cross_readbefore"),
         ("cross: neither a nested write nor an uncovered read is checked", [(nested_line, ""), (cover_line, "")], "cross_entry"),
         ("cross: a read with no covering write is allowed", [(cover_line, "")], "cross_argread"),
-        ("cross: a loop that cannot rebuild its value no longer vetoes the others", [(rec_line, "haskey(last_def, v) || continue\n        rec = (agen_site_key(body, 0), key1, last_def[v])")], "cross_mixed"),
+        ("cross: a loop that cannot rebuild its value no longer vetoes the others", [(rec_line, "defs = get(heads, v, nothing)\n            defs === nothing && continue")], "cross_veto"),
         ("cross: the head-of-iteration restore is not emitted", [(head_line, "")], "remat_cross"),
     ]
     for (nm, patches, kernel) in sab_text

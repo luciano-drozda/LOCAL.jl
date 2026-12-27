@@ -1589,6 +1589,30 @@ site (`agen_backward_assign` emits nothing there), and an `Expr(:block)` of
 appends right after its up-front int recompute. `agen_remat_apply` leaves the
 head keys out of the push map.
 
+Since v0.12.0 the head can also replay a chain of definitions
+(`agen_remat_head_defs`). It applies when the last write is not strictly pure.
+Each definition of the chain is the only write of its scalar in the body. It
+reads only these values:
+
+- numbers, loop variables, and integers that the body writes once;
+- scalars that the kernel never writes;
+- other definitions of the chain;
+- array elements, when the loop itself does not write the array and the tape
+  saves every later write of the array. The reverse sweep then restores the
+  element before it reaches the head.
+
+The head replays the chain in body order. A replayed rebuild is left out when
+`fuse_ii_loops` already covers every loop that writes the scalar. The walk also
+visits loops inside an `if`. Before v0.12.0 it did not: a loop-local scalar
+that such a loop shared with a plain loop got a wrong adjoint with
+`keep_push_pop = false` (the defect dates from v0.4.7).
+
+The checkpointed adjoint saves each float scalar that the body writes as segment
+state. A loop-local float with no stack in the generated code is the exception
+(`agen_ckpt_set`). A saved loop-local stays in the state, because an earlier loop
+reads in its reverse the value that the first write of the region saved
+(`local_twice`, `ck_oldscalar`).
+
 A scalar is loop-local when `agen_remat_cross_scan!` finds all of:
 
 1. every write of it is a top-level statement of a loop body (a branch-local
@@ -1602,8 +1626,8 @@ A scalar is loop-local when `agen_remat_cross_scan!` finds all of:
    write and later ones the previous iteration's value.
 
 And it is all-or-nothing per scalar: if one loop that needs the first save
-cannot rebuild its end value (its right-hand side goes through a float local),
-no loop transforms. A loop that kept its save relies on the value the reverse
+cannot rebuild its end value (for example, it needs a scalar that the body
+writes twice), no loop transforms. A loop that kept its save relies on the value the reverse
 sweep leaves in the scalar after its neighbours, and a transformed neighbour
 would leave it altered. Measured on the U-Net: stack references 1732 to 1212
 (tile A), 832 to 512 (C), 502 to 282 (D); atomics and offload counts unchanged.
@@ -1611,12 +1635,14 @@ would leave it altered. Measured on the U-Net: stack references 1732 to 1212
 Sabotage coverage (`validate_remat.jl`): the nested-write rule (`cross_nested`),
 the coverage rule (`cross_argread`), both together for `cross_readbefore` and
 `cross_entry` (either guard alone catches those two), the all-or-nothing rule
-(`cross_mixed`, whose loops sit at the top level because inside an enclosing
+(`cross_veto`, whose loops sit at the top level because inside an enclosing
 loop a block-boundary restore supplies the live value anyway) and the head
 restore itself (`remat_cross`). Two guards are not distinguishable: the
 placement rule (a write inside an `if` is recovered by the branch machinery's
 own recompute) and the after-the-loop half of the coverage rule (served by the
 block-boundary restore). Both stay as conservative bounds and print as `info`.
+`validate_local_replay.jl` covers the replay conditions and the checkpoint set
+with the `local_*` kernels.
 
 ### Array snapshot (`agen_asnap_*`)
 
@@ -3299,4 +3325,8 @@ V100 result of level 6 on the multigrid adjoint (`mg2d_poisson`, Float32, jobs 2
 - Five fold cases in `validate_gather_stencil.jl` stopped without a failed check in the big job. In a later job on the same Julia version, a failed check caught all five. The cause of the first result is not known.
 
 A second defect was in a draw, not in an anchor. The `uc_zinit` case of `validate_inactive_read.jl` needs a loop that runs zero times. The draw from `int_lo = 0` gave `maxit = 2`, so the sabotage was not caught. The test now also pins `maxit = 0` (`IR_ZERO_PIN`). Rule: do not use a random draw for a property that a test must reach. Pin it.
+
+**v0.12.0: a loop-local float that the head can replay is not saved.** Before, a loop body such as `uc = u[idx]; p = max(uc, 0.0)` saved the old value of `uc` and `p` in each iteration. That value came from the previous iteration, so the GPU stage could not split the loop. In a time loop, `burgers2d_multi` ran each cell loop on one GPU thread. It now saves 4 values for each cell and pair of steps, against 16 before. On the V100 its adjoint memory is equal to that of the inline form, and its adjoint time at 1024×1024 cells is within 1 %. See "Cross-iteration restores" for the conditions. With `keep_push_pop = true` the generated code of the test kernels did not change.
+
+Open defect, older than v0.12.0: with `fuse_ii_loops = true`, the classifier can leave a time loop unreversed around an inner loop with a local float. The adjoint is then wrong, also with `keep_push_pop = true`. `local_depwritten` with an added time loop shows it. The GPU stage kept the time loop on the host in the cases tried.
 

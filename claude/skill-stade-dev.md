@@ -209,7 +209,9 @@ all fail `remat_shapes`.
 
 **Cross-iteration restores** extend the same pass to a loop-local scalar's first
 write (`agen_remat_cross_*`): its save is dropped and each reverse iteration
-rebuilds the end-of-iteration value from the last write's pure rhs. The scalar
+rebuilds the end-of-iteration value from the last write's pure rhs, or replays a
+chain of write-once definitions (`agen_remat_head_defs`). A replayed array load
+needs: no write of the array in the same loop, and every later write saved. The scalar
 must be written only at the top level of loop bodies, never rewritten in a
 statement nested in a body that writes it, read only after a write in its own
 body, and the decision is all-or-nothing per scalar. Never replace the per-body

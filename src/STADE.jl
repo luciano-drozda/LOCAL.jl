@@ -6140,7 +6140,7 @@ function agen_remat_index!(body, chain, seq, pos, loops, writes, assigned_syms)
             if stmt.lhs isa Symbol
                 push!(assigned_syms, stmt.lhs)
             else
-                push!(get!(writes, stmt.lhs.args[1], Any[]), (seq[], chain))
+                push!(get!(writes, stmt.lhs.args[1], Any[]), (seq[], chain, agen_site_key(body, idx)))
             end
         elseif stmt.kind == :for || stmt.kind == :while
             stmt.kind == :for && push!(assigned_syms, stmt.var)
@@ -6176,7 +6176,7 @@ function agen_remat_pure(e, kinds, assigned_syms, writes, avail, d_seq, d_chain)
     return false
 end
 
-function agen_remat_walk!(body, kinds, sites, assigned_syms, writes, pos, loops, unsafe, active_map, exempt, avail0, plan, cross, is_loop)
+function agen_remat_walk!(body, kinds, sites, assigned_syms, writes, pos, loops, unsafe, active_map, exempt, avail0, plan, cross, is_loop, ii_plan = nothing, fused = false)
     avail = copy(avail0)
     last_def = Dict{Symbol,Any}()   # float scalar -> rhs of its last top-level write when that rhs is rematerializable
     for (idx, stmt) in enumerate(body)
@@ -6203,14 +6203,39 @@ function agen_remat_walk!(body, kinds, sites, assigned_syms, writes, pos, loops,
             for w in agen_stmt_assigned(stmt)
                 delete!(last_def, w)
             end
-            agen_remat_walk!(stmt.body, kinds, sites, assigned_syms, writes, pos, loops, unsafe, active_map, exempt, union(avail, Set([stmt.var])), plan, cross, true)
+            inner_fused = ii_plan !== nothing && haskey(ii_plan, agen_site_key(body, idx))
+            agen_remat_walk!(stmt.body, kinds, sites, assigned_syms, writes, pos, loops, unsafe, active_map, exempt, union(avail, Set([stmt.var])), plan, cross, true, ii_plan, inner_fused)
         elseif stmt.kind == :if || stmt.kind == :while
             for w in agen_stmt_assigned(stmt)
                 delete!(last_def, w)
             end
+            if stmt.kind == :if
+                for arm in (stmt.then, stmt.els)
+                    agen_remat_branch_walk!(arm, kinds, sites, assigned_syms, writes, pos, loops, unsafe, active_map, exempt, avail, cross, ii_plan)
+                end
+            end
         end
     end
-    is_loop && agen_remat_cross_record!(body, kinds, sites, active_map, exempt, last_def, cross)
+    if is_loop
+        env = (kinds = kinds, sites = sites, assigned_syms = assigned_syms, writes = writes, unsafe = unsafe)
+        heads = agen_remat_head_defs(body, env, avail0, pos, loops)
+        agen_remat_cross_record!(body, kinds, sites, active_map, exempt, last_def, cross, heads, fused)
+    end
+    return nothing
+end
+
+# A loop inside a branch rebuilds its loop-local scalars like any other; no block-local restore is planned there, hence the discarded plan.
+function agen_remat_branch_walk!(body, kinds, sites, assigned_syms, writes, pos, loops, unsafe, active_map, exempt, avail, cross, ii_plan)
+    for (idx, st) in enumerate(body)
+        if st.kind == :for
+            fused = ii_plan !== nothing && haskey(ii_plan, agen_site_key(body, idx))
+            agen_remat_walk!(st.body, kinds, sites, assigned_syms, writes, pos, loops, unsafe, active_map, exempt, union(avail, Set([st.var])), Dict{Any,Any}(), cross, true, ii_plan, fused)
+        elseif st.kind == :if
+            for arm in (st.then, st.els)
+                agen_remat_branch_walk!(arm, kinds, sites, assigned_syms, writes, pos, loops, unsafe, active_map, exempt, avail, cross, ii_plan)
+            end
+        end
+    end
     return nothing
 end
 
@@ -6218,9 +6243,9 @@ end
 # the loop) left behind, so that whoever read that value gets it back in the reverse sweep. For a LOOP-LOCAL scalar nobody did: every read
 # of it sits in a loop body after that body's own first write, so no read observes a value from another iteration, another loop or the
 # entry. Its only observable values live inside one iteration, and those come from the end-of-iteration value -- the pure rhs of the body's
-# last top-level write (`last_def`), rebuilt at the head of each reverse iteration -- and the block-local restores above. W1 saves nothing.
-# All-or-nothing per scalar: a loop that kept its first save would rely on the value a transformed neighbour no longer restores.
-function agen_remat_cross_record!(body, kinds, sites, active_map, exempt, last_def, cross)
+# last top-level write (`last_def`), or the replayed definitions of `heads` -- rebuilt at the head of each reverse iteration. W1 saves
+# nothing. All-or-nothing per scalar: a loop that kept its first save would rely on the value a transformed neighbour no longer restores.
+function agen_remat_cross_record!(body, kinds, sites, active_map, exempt, last_def, cross, heads, fused)
     seen = Set{Symbol}()
     for (idx, st) in enumerate(body)
         (st.kind == :assign && st.lhs isa Symbol && get(kinds, st.lhs, :none) == :scalar_float && !(st.lhs in seen)) || continue
@@ -6228,10 +6253,69 @@ function agen_remat_cross_record!(body, kinds, sites, active_map, exempt, last_d
         push!(seen, v)
         key1 = agen_site_key(body, idx)
         (get(sites, key1, false) === true && get(active_map, v, false) && !(v in exempt)) || continue
-        rec = haskey(last_def, v) ? (agen_site_key(body, 0), key1, last_def[v]) : (nothing, key1, nothing)
+        head_key = agen_site_key(body, 0)
+        if haskey(last_def, v)
+            last_idx = findlast(x -> x.kind == :assign && x.lhs === v, body)
+            rec = (head_key = head_key, key1 = key1, defs = Any[(last_idx, Expr(:(=), v, last_def[v]))], replayed = false, fused = fused)
+        else
+            defs = get(heads, v, nothing)
+            rec = (head_key = defs === nothing ? nothing : head_key, key1 = key1, defs = defs, replayed = true, fused = fused)
+        end
         push!(get!(cross, v, Any[]), rec)
     end
     return nothing
+end
+
+# The float scalars of one loop body that the head of its reverse iteration can rebuild, as `v => [(idx, v = rhs), ...]`: the definitions
+# to replay, in body order. Such a scalar is written once per iteration, so the replayed value is the one every read of the iteration saw.
+function agen_remat_head_defs(body, env, avail0, pos, loops)
+    avail = copy(avail0)
+    heads = Dict{Symbol,Vector{Any}}()
+    for (idx, st) in enumerate(body)
+        (st.kind == :assign && st.lhs isa Symbol) || continue
+        v = st.lhs
+        count(x -> v in agen_stmt_assigned(x), body) == 1 || continue
+        if env.kinds[v] == :scalar_int
+            v in env.unsafe || push!(avail, v)
+        elseif env.kinds[v] == :scalar_float
+            key = agen_site_key(body, idx)
+            needs = Set{Symbol}()
+            agen_remat_head_pure(st.rhs, env, avail, heads, needs, pos[key], loops[key]) || continue
+            defs = Any[(idx, Expr(:(=), v, st.rhs))]
+            for n in needs
+                append!(defs, heads[n])
+            end
+            heads[v] = sort!(unique(d -> d[1], defs); by = d -> d[1])
+        end
+    end
+    return heads
+end
+
+# May `e`, read by the statement at `d_seq` inside the loops `d_chain`, be evaluated again at the head of the reverse of that loop's iteration?
+# An array load may, when the loop itself does not write the array and the reverse sweep restores every later write before it gets there.
+function agen_remat_head_pure(e, env, avail, heads, needs, d_seq, d_chain)
+    e isa Number && return true
+    if e isa Symbol
+        e in avail && return true
+        haskey(heads, e) && (push!(needs, e); return true)
+        return !(e in env.assigned_syms) && get(env.kinds, e, :none) in (:scalar_int, :scalar_float)
+    end
+    e isa Expr || return false
+    # every call a kernel may make is a function of its arguments only (see der_table)
+    if e.head == :call
+        return all(a -> agen_remat_head_pure(a, env, avail, heads, needs, d_seq, d_chain), e.args[2:end])
+    elseif e.head == :ref
+        a = e.args[1]
+        (a isa Symbol && get(env.kinds, a, :none) in (:array_float, :array_int)) || return false
+        for (wseq, wchain, wkey) in get(env.writes, a, Any[])
+            # a write that precedes the load and shares no loop with it cannot run after the load
+            (wseq > d_seq || !isempty(intersect(wchain, d_chain))) || continue
+            d_chain[end] in wchain && return false
+            get(env.sites, wkey, false) === true || return false
+        end
+        return all(x -> agen_remat_head_pure(x, env, avail, heads, needs, d_seq, d_chain), e.args[2:end])
+    end
+    return false
 end
 
 function agen_remat_cross_apply!(plan, cross, kernel)
@@ -6239,12 +6323,20 @@ function agen_remat_cross_apply!(plan, cross, kernel)
     bad = Set{Symbol}()
     defined = Set{Symbol}()
     agen_remat_cross_scan!(kernel.body, false, Set{Symbol}(), kernel.sig.kinds, bad, defined)
+    heads = Dict{Any,Dict{Int,Any}}()
     for v in sort!(collect(keys(cross)); by = string)
-        (v in defined && !(v in bad) && all(r -> r[1] !== nothing, cross[v])) || continue
-        for (head_key, key1, rhs) in cross[v]
-            plan[key1] = Expr(:cross, v)
-            push!(get!(plan, head_key, Expr(:block)).args, Expr(:(=), v, rhs))
+        (v in defined && !(v in bad) && all(r -> r.head_key !== nothing, cross[v])) || continue
+        # a replayed rebuild is left out where the fusing pass already rebuilds the scalar in every loop that writes it
+        any(r -> r.replayed, cross[v]) && all(r -> r.fused, cross[v]) && continue
+        for r in cross[v]
+            plan[r.key1] = Expr(:cross, v)
+            for (idx, def) in r.defs
+                get!(heads, r.head_key, Dict{Int,Any}())[idx] = def
+            end
         end
+    end
+    for (head_key, defs) in heads
+        plan[head_key] = Expr(:block, Any[defs[i] for i in sort!(collect(keys(defs)))]...)
     end
     return nothing
 end
@@ -6291,7 +6383,7 @@ function agen_remat_cross_scan!(body, in_loop, covered, kinds, bad, defined)
     return nothing
 end
 
-function agen_remat_plan(kernel, active_map, sites)
+function agen_remat_plan(kernel, active_map, sites; ii_plan = nothing)
     kinds = kernel.sig.kinds
     pos = Dict{Any,Int}()
     loops = Dict{Any,Vector{Int}}()
@@ -6302,14 +6394,14 @@ function agen_remat_plan(kernel, active_map, sites)
     exempt = agen_exempt_vars(kernel, agen_value_needed_vars(kernel))
     plan = Dict{Any,Any}()
     cross = Dict{Symbol,Vector{Any}}()
-    agen_remat_walk!(kernel.body, kinds, sites, assigned_syms, writes, pos, loops, unsafe, active_map, exempt, Set{Symbol}(), plan, cross, false)
+    agen_remat_walk!(kernel.body, kinds, sites, assigned_syms, writes, pos, loops, unsafe, active_map, exempt, Set{Symbol}(), plan, cross, false, ii_plan)
     agen_remat_cross_apply!(plan, cross, kernel)
     return plan
 end
 
 # Remat sites leave the site-level push/pop map, so layout, stack sizing and every emission gate see them as never pushed.
-function agen_remat_apply(kernel, active_map, sites)
-    plan = agen_remat_plan(kernel, active_map, sites)
+function agen_remat_apply(kernel, active_map, sites; ii_plan = nothing)
+    plan = agen_remat_plan(kernel, active_map, sites; ii_plan = ii_plan)
     isempty(plan) && return (sites, nothing)
     out = copy(sites)
     for k in keys(plan)
@@ -21256,7 +21348,7 @@ function agen_fp_converged_apply(kernel, active_map, dets, snap_sites, agen_site
         for c in cur, k in c.keys
             s2[k] = false; a2[k] = false
         end
-        (a3, _) = agen_remat_apply(kernel, agen_tape_map(kernel, active_map, a2), a2)
+        (a3, _) = agen_remat_apply(kernel, agen_tape_map(kernel, active_map, a2), a2; ii_plan = ii_plan)
         (a3, _) = agen_asnap_apply(kernel, agen_tape_map(kernel, active_map, a3), a3; ii_plan = ii_plan)
         bad = [j for (j, c) in enumerate(cur) if !agen_fp_converged_later_ok(kernel, dets, c, a3)]
         if isempty(bad)
@@ -21556,7 +21648,7 @@ function stade_adjoint_(expr::Expr, independents, dependents, keep_push_pop::Boo
     snapshot_plan = snap_plan(kernel, active_map; site_needed = snap_sites)
     keep_push_pop || agen_refuse_itbr_sized(snapshot_plan)
     lin_plan = lin_build(kernel, active_map)
-    (agen_sites, remat) = keep_push_pop ? (agen_sites, nothing) : agen_remat_apply(kernel, agen_tape_map(kernel, active_map, agen_sites), agen_sites)
+    (agen_sites, remat) = keep_push_pop ? (agen_sites, nothing) : agen_remat_apply(kernel, agen_tape_map(kernel, active_map, agen_sites), agen_sites; ii_plan = ii_plan)
     (agen_sites, asnap) = keep_push_pop ? (agen_sites, nothing) : agen_asnap_apply(kernel, agen_tape_map(kernel, active_map, agen_sites), agen_sites; ii_plan = ii_plan)
     asnap === nothing || (snapshot_plan = vcat(snapshot_plan, agen_asnap_sites(asnap)))
     return agen_emit(kernel, lin_plan, snapshot_plan; keep_push_pop = keep_push_pop, push_pop = agen_sites, ii_plan = ii_plan, remat = remat, primal_outputs = primal_outputs, split = split)
@@ -21599,7 +21691,7 @@ function stade_hvp_(expr::Expr, independents, dependents, keep_push_pop::Bool, f
         agen_refuse_itbr_sized(snapshot_plan)
     end
     lin_plan = lin_build(kernel, active_map)
-    (agen_sites, remat) = keep_push_pop ? (agen_sites, nothing) : agen_remat_apply(kernel, agen_tape_map(kernel, active_map, agen_sites), agen_sites)
+    (agen_sites, remat) = keep_push_pop ? (agen_sites, nothing) : agen_remat_apply(kernel, agen_tape_map(kernel, active_map, agen_sites), agen_sites; ii_plan = ii_plan)
     (agen_sites, asnap) = keep_push_pop ? (agen_sites, nothing) : agen_asnap_apply(kernel, agen_tape_map(kernel, active_map, agen_sites), agen_sites; ii_plan = ii_plan)
     asnap === nothing || (snapshot_plan = vcat(snapshot_plan, agen_asnap_sites(asnap)))
     layout = nothing
@@ -21995,7 +22087,8 @@ end
 
 # The state a region must save: every array and every float scalar the body writes, and the integer scalars that hold a value on entry. A float scalar that the body assigns
 # before it reads still carries a value from one step to the next for the tape, which pushes the old value of every scalar before it is overwritten. Larger than needed and safe.
-function agen_ckpt_set(expr::Expr, kernel, c)
+# The exception is a loop-local float (see agen_remat_cross_scan!) with no stack in `rawtext`, the generated code: the tape never puts a value of it back.
+function agen_ckpt_set(expr::Expr, kernel, c, rawtext)
     stmts = agen_fp_stmts(expr.args[2]); st = stmts[c.index]
     kinds = kernel.sig.kinds
     arrs = Set{Symbol}(); scal = Set{Symbol}(); lvars = Set{Symbol}()
@@ -22007,7 +22100,10 @@ function agen_ckpt_set(expr::Expr, kernel, c)
     for p in stmts[1:c.index - 1]
         p isa Expr && p.head === :(=) && p.args[1] isa Symbol && push!(before, p.args[1])
     end
-    S = sort(Symbol[v for v in scal if !(v in lvars) && v !== c.var && (get(kinds, v, :none) === :scalar_float || (get(kinds, v, :none) === :scalar_int && (v in before || v in uev)))]; by = string)
+    bad = Set{Symbol}(); defined = Set{Symbol}()
+    agen_remat_cross_scan!(kernel.body, false, Set{Symbol}(), kinds, bad, defined)
+    loop_local = Set{Symbol}(v for v in defined if !(v in bad) && !agen_fp_uses(rawtext, Symbol(v, "_stack")))
+    S = sort(Symbol[v for v in scal if !(v in lvars) && v !== c.var && !(v in loop_local) && (get(kinds, v, :none) === :scalar_float || (get(kinds, v, :none) === :scalar_int && (v in before || v in uev)))]; by = string)
     # the inputs the region only reads and a later statement writes: the segment is run again after that statement, so they are saved at the start of the region
     arrs2 = Set{Symbol}(); scal2 = Set{Symbol}(); lvars2 = Set{Symbol}()
     foreach(x -> agen_ckpt_written!(x, arrs2, scal2, lvars2), stmts[c.index + 1:end])
@@ -22363,7 +22459,7 @@ function agen_ckpt_adjoint_(expr::Expr, independents::Union{Vector{Symbol},Nothi
             cands = [c for (k, c) in enumerate(cands) if !(k in notape)]
             continue
         end
-        sets = [agen_ckpt_set(expr, kernel, c) for c in cands]
+        sets = [agen_ckpt_set(expr, kernel, c, rawtext) for c in cands]
         kinds = kpk.sig.kinds; base = Dict{Symbol,Symbol}()
         hvp && ((sets, kinds, base) = agen_ckpt_hvp_sets(sets, kinds, rawtext))
         w = agen_ckpt_rewrite(rawtext, raw.initstacks, regions, sets, kinds, kp; base = base)
