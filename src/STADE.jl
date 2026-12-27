@@ -3798,7 +3798,8 @@ function agen_split_emit(kernel, fargs, pinit, sinit, fwd, bwd, sites, stack_nam
             agen_split_uev!(st, defd, exposed)
         end
     end
-    skip = Set{Symbol}(vcat(fargs, stack_names, tier_b_extra_args))
+    # a scalar argument is passed by value, so one that the forward half assigns holds its new value only there: it is carried too
+    skip = Set{Symbol}(vcat(stack_names, tier_b_extra_args))
     carry = sort(collect(setdiff(intersect(exposed, fwd_scope), skip)))
     carry_f = Symbol[v for v in carry if get(sig.kinds, v, :none) == :scalar_float]
     carry_i = Symbol[v for v in carry if get(sig.kinds, v, :none) == :scalar_int]
@@ -3814,7 +3815,7 @@ function agen_split_emit(kernel, fargs, pinit, sinit, fwd, bwd, sites, stack_nam
     # a carried name not assigned at the top of the forward half starts defined, so the store at the end cannot meet an unassigned name
     pinit_names = Set{Symbol}(st.args[1] for st in pinit if st isa Expr && st.head === :(=) && st.args[1] isa Symbol)
     for v in carry
-        v in pinit_names || push!(fwd_body, Expr(:(=), v, v in carry_f ? 0.0 : 0))
+        v in pinit_names || v in fargs || push!(fwd_body, Expr(:(=), v, v in carry_f ? 0.0 : 0))
     end
     append!(fwd_body, pinit)
     append!(fwd_body, fwd)
@@ -4065,6 +4066,7 @@ function agen_unsafe_int_vars(kernel, itbr_arrays = Set{Symbol}())
     unsafe = Set{Symbol}(a for a in itbr_arrays if get(kinds, a, :none) == :array_int)
     agen_seed_unsafe_self_ref!(kernel.body, kinds, unsafe)
     agen_seed_unsafe_multi_site!(kernel.body, kinds, unsafe)
+    agen_seed_unsafe_carried!(kernel.body, kinds, unsafe)
     changed = true
     while changed
         changed = agen_propagate_unsafe!(kernel.body, kinds, unsafe)
@@ -4137,6 +4139,23 @@ function agen_seed_unsafe_multi_site!(body, kinds, unsafe)
         elseif st.kind == :if
             agen_seed_unsafe_multi_site!(st.then, kinds, unsafe)
             agen_seed_unsafe_multi_site!(st.els, kinds, unsafe)
+        end
+    end
+    return nothing
+end
+
+# An integer read before the same block assigns it holds an earlier value there (`k = off; off = i * 2`, a previous index), so running the
+# block's assignments again cannot give it back. The kernel body counts too: `k = m; m = 3` with `m` an argument.
+function agen_seed_unsafe_carried!(body, kinds, unsafe)
+    for v in snap_carried_vars(body)
+        get(kinds, v, :none) == :scalar_int && push!(unsafe, v)
+    end
+    for st in body
+        if st.kind == :for || st.kind == :while
+            agen_seed_unsafe_carried!(st.body, kinds, unsafe)
+        elseif st.kind == :if
+            agen_seed_unsafe_carried!(st.then, kinds, unsafe)
+            agen_seed_unsafe_carried!(st.els, kinds, unsafe)
         end
     end
     return nothing

@@ -94,6 +94,15 @@ const INT_CASES = [
     ("bound_from_array_branch", "bound_from_array_branch", () -> Pair{Symbol,Any}[:x => X6V, :cnt => [4, 2, 1], :out => zeros(1)], X6),
     # found while benchmarking: a loop with two reassigned bounds popped them in the order it pushed them (v0.4.22)
     ("range_bounds_pair",  "range_bounds_pair",  () -> Pair{Symbol,Any}[:x => [0.3, 0.5, 0.7, 0.9, 1.1], :rp => [1, 3, 3, 6], :n => 3, :out => zeros(1)], [(:x, i) for i in 1:5]),
+    # an integer read before the body assigns it: its value comes from an earlier iteration (v0.13.1)
+    ("carried_delayed",    "carried_delayed",    () -> [:x => X6V, :n => 5, :out => zeros(1)], X6),
+    ("carried_previous",   "carried_previous",   () -> [:x => X6V, :n => 5, :out => zeros(1)], X6),
+    ("carried_chain",      "carried_chain",      () -> [:x => X6V, :n => 5, :out => zeros(1)], X6),
+    ("carried_outer_inner", "carried_outer_inner", () -> [:x => X6V, :n => 4, :out => zeros(1)], X6),
+    ("carried_in_if",      "carried_in_if",      () -> [:x => X6V, :n => 5, :out => zeros(1)], X6),
+    ("carried_inner_only", "carried_inner_only", () -> [:x => X6V, :n => 4, :out => zeros(1)], X6),
+    ("carried_argument",   "carried_argument",   () -> [:x => X6V, :m => 5, :out => zeros(1)], X6),
+    ("carried_as_number",  "carried_as_number",  () -> [:x => X6V, :n => 5, :out => zeros(1)], X6),
     # controls: these passed before the change and must keep passing
     ("for_gather",         "for_gather",         () -> gather_args(3),  [(:x, 1), (:x, 2), (:x, 3)]),
     ("while_inline_index", "while_inline_index", arith_args,   [(:x, 1), (:y, 1)]),
@@ -312,6 +321,27 @@ function validate_int_state(; trials::Int = 3)
         r.ok || (bad += 1)
         say(rpad("keep_push_pop = false accepted and correct: $kname", 52), r.ok ? " ok" : " FAIL")
     end
+
+    expect_refusal("keep_push_pop = false, a carried integer", "keep_push_pop = false",
+                   () -> STADE.stade_adjoint(entry("carried_delayed"); keep_push_pop = false))
+
+    # sabotage, in a fresh process: without the carried-integer seed the adjoint of carried_previous is wrong again
+    checks += 1
+    old = "    agen_seed_unsafe_carried!(kernel.body, kinds, unsafe)\n    changed = true"
+    stade_src = read(joinpath(@__DIR__, "..", "src", "STADE.jl"), String)
+    result = "patch text not found exactly once"
+    if count(old, stade_src) == 1
+        tmp = tempname() * ".jl"
+        write(tmp, replace(stade_src, old => "    changed = true"))
+        yp = int_state_baseline("carried_previous", [:x => X6V, :n => 5, :out => zeros(1)], mktempdir())
+        script = "include($(repr(tmp))); println(\"RESULT \", STADE.stade_validate_adjoint_file(" *
+                 "$(repr(joinpath(INT_DIR, "carried_previous.jl"))); yaml_path = $(repr(yp)), trials = 3).ok)"
+        out = try read(`$(Base.julia_cmd()) --startup-file=no -e $script`, String) catch; "" end
+        rm(tmp; force = true)
+        result = occursin("RESULT false", out) ? "caught" : occursin("RESULT true", out) ? "not caught" : "no result"
+    end
+    result == "caught" || (bad += 1)
+    say(rpad("sabotage: the carried integers are not restored", 52), result == "caught" ? " ok" : " FAIL  " * result)
 
     say("\n", checks, " refusal checks run",
             bad == 0 ? "   all integer-state checks passed" : "   *** $bad NOT OK ***")
