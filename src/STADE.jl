@@ -10257,6 +10257,120 @@ function cgen_writes_overlap_proven(a::Vector, b::Vector, v::Symbol, varying::Se
     return shift !== nothing
 end
 
+# Index arithmetic of one thread, as (constant, symbol => coefficient); `nothing` when the value is not known.
+function cgen_shared_add(a, b, s = 1)
+    terms = mergewith(+, a[2], Dict{Symbol,Int}(k => s * c for (k, c) in b[2]))
+    return (a[1] + s * b[1], filter!(p -> p[2] != 0, terms))
+end
+function cgen_shared_eval(e, env, bound)
+    e isa Integer && return (Int(e), Dict{Symbol,Int}())
+    e isa Symbol && return haskey(env, e) ? env[e] : (e in bound ? nothing : (0, Dict{Symbol,Int}(e => 1)))
+    (e isa Expr && e.head == :call) || return nothing
+    f = e.args[1]
+    a = Any[cgen_shared_eval(x, env, bound) for x in e.args[2:end]]
+    any(isnothing, a) && return nothing
+    f == :+ && return foldl(cgen_shared_add, a)
+    if f == :-
+        return length(a) == 1 ? cgen_shared_add((0, Dict{Symbol,Int}()), a[1], -1) : cgen_shared_add(a[1], a[2], -1)
+    end
+    if f == :*
+        r = a[1]
+        for b in a[2:end]
+            (isempty(r[2]) || isempty(b[2])) || return nothing
+            (k, v) = isempty(r[2]) ? (r[1], b) : (b[1], r)
+            r = cgen_shared_add((0, Dict{Symbol,Int}()), v, k)
+        end
+        return r
+    end
+    (length(a) >= 2 && all(x -> isempty(x[2]), a)) || return nothing
+    v = Int[x[1] for x in a]
+    f == :div && v[2] != 0 && return (div(v[1], v[2]), Dict{Symbol,Int}())
+    f == :mod && v[2] != 0 && return (mod(v[1], v[2]), Dict{Symbol,Int}())
+    f == :min && return (minimum(v), Dict{Symbol,Int}())
+    f == :max && return (maximum(v), Dict{Symbol,Int}())
+    return nothing
+end
+# `true`/`false` when the condition is a comparison of two known integers, `nothing` otherwise.
+function cgen_shared_cond(e, env, bound)
+    (e isa Expr && e.head == :call && length(e.args) == 3 && e.args[1] in (:(==), :!=, :<, :<=, :>, :>=)) || return nothing
+    a, b = cgen_shared_eval(e.args[2], env, bound), cgen_shared_eval(e.args[3], env, bound)
+    (a === nothing || b === nothing || !isempty(a[2]) || !isempty(b[2])) && return nothing
+    op = e.args[1]
+    return op == :(==) ? a[1] == b[1] : op == :!= ? a[1] != b[1] : op == :< ? a[1] < b[1] :
+           op == :<= ? a[1] <= b[1] : op == :> ? a[1] > b[1] : a[1] >= b[1]
+end
+# The values a loop variable takes: all of them when the trip count is known, else `cap` from the known end.
+function cgen_shared_range(lo, hi, step, env, bound, cap)
+    s = cgen_shared_eval(step, env, bound)
+    (s === nothing || !isempty(s[2]) || s[1] == 0) && return (Any[], false)
+    a, b = cgen_shared_eval(lo, env, bound), cgen_shared_eval(hi, env, bound)
+    d = (a === nothing || b === nothing) ? nothing : cgen_shared_add(b, a, -1)
+    n = (d === nothing || !isempty(d[2])) ? nothing : max(fld(d[1], s[1]) + 1, 0)
+    count = n === nothing ? cap : min(n, cap)
+    # start from the end that is a number: a descending loop `n:-1:1` then visits 1, 2, 3
+    down = b !== nothing && isempty(b[2]) && abs(s[1]) == 1 && !(a !== nothing && isempty(a[2]))
+    a !== nothing && !down && return (Any[cgen_shared_add(a, (k * s[1], Dict{Symbol,Int}())) for k in 0:(count - 1)], n !== nothing && n <= cap)
+    b !== nothing && return (Any[cgen_shared_add(b, (-k * s[1], Dict{Symbol,Int}())) for k in (count - 1):-1:0], false)
+    return (Any[], false)
+end
+# Runs the body for thread `t` and records each plain write; an element that another thread recorded is a hit.
+function cgen_shared_walk!(body, env, bound, t, seen, hit, work)
+    for st in body
+        work[] -= 1
+        work[] < 0 && return nothing
+        if st.kind == :assign && st.lhs isa Symbol
+            v = cgen_shared_eval(st.rhs, env, bound)
+            v === nothing ? delete!(env, st.lhs) : (env[st.lhs] = v)
+        elseif st.kind == :assign && st.lhs isa Expr && st.lhs.head == :ref && st.lhs.args[1] isa Symbol
+            # an additive update is atomic, so it may be shared
+            findfirst(x -> x == st.lhs, cgen_flatten_sum(st.rhs)) === nothing || continue
+            idx = Any[cgen_shared_eval(x, env, bound) for x in st.lhs.args[2:end]]
+            any(isnothing, idx) && continue
+            key = (st.lhs.args[1], Any[(v[1], sort!(collect(v[2]))) for v in idx])
+            get!(seen, key, t) == t || push!(hit, st.lhs.args[1])
+        elseif st.kind == :for
+            vals, whole = cgen_shared_range(st.lo, st.hi, st.step, env, bound, 64)
+            !whole && length(vals) > 5 && (vals = vals[1:5])
+            for v in vals
+                env[st.var] = v
+                cgen_shared_walk!(st.body, env, bound, t, seen, hit, work)
+            end
+            delete!(env, st.var)
+            whole || foreach(x -> delete!(env, x), cgen_all_assigned_scalars(st.body))
+        elseif st.kind == :if
+            c = cgen_shared_cond(st.cond, env, bound)
+            if c === nothing
+                # a condition on data can be true in two threads: run both arms, keep what both agree on
+                other = copy(env)
+                cgen_shared_walk!(st.then, env, bound, t, seen, hit, work)
+                cgen_shared_walk!(st.els, other, bound, t, seen, hit, work)
+                filter!(p -> get(other, p[1], nothing) == p[2], env)
+            else
+                cgen_shared_walk!(c ? st.then : st.els, env, bound, t, seen, hit, work)
+            end
+        elseif st.kind == :while
+            foreach(x -> delete!(env, x), cgen_all_assigned_scalars(st.body))
+        end
+    end
+    return nothing
+end
+# Arrays that two threads of this loop write at the same element, found by running the index arithmetic of up to 40 threads.
+function cgen_write_shared_proven(body::Vector{NamedTuple}, thread_var::Symbol, bounds, known_consts)
+    lo, step, hi = bounds
+    bound = cgen_all_assigned_scalars(body)
+    cgen_collect_loop_vars!(body, bound)
+    push!(bound, thread_var)
+    # an integer set to a literal before the loop (`m = 3`) is that number, not a symbol
+    consts = Dict{Symbol,Any}(k => (Int(v), Dict{Symbol,Int}()) for (k, v) in known_consts if v isa Integer && !(k in bound))
+    threads, _ = cgen_shared_range(lo, hi, step, consts, bound, 40)
+    seen = Dict{Any,Int}()
+    hit = Set{Symbol}()
+    work = Ref(200_000)
+    for (t, v) in enumerate(threads)
+        cgen_shared_walk!(body, merge(consts, Dict{Symbol,Any}(thread_var => v)), bound, t, seen, hit, work)
+    end
+    return hit
+end
 # Arrays with two distinct write index vectors, at least one of them not an additive self-reference (an additive pair is repaired by an
 # atomic), that provably address one element from two threads. Same-body let-bindings are folded into the indices first.
 function cgen_overlap_proven_arrays(body::Vector{NamedTuple}, thread_var::Symbol)
@@ -10766,6 +10880,8 @@ function cgen_split_loop_gate(body::Vector{NamedTuple}, loopvar::Symbol, known_c
     isempty(failing) || return (synth = nothing, reason = :array, array = minimum(failing), idiom = false, saveonly = saveonly)
     overlap = cgen_overlap_proven_arrays(body, loopvar)
     isempty(overlap) || return (synth = nothing, reason = :overlap, array = minimum(overlap), idiom = false, saveonly = saveonly)
+    shared = bounds === nothing ? Set{Symbol}() : cgen_write_shared_proven(body, loopvar, bounds, known_consts)
+    isempty(shared) || return (synth = nothing, reason = :overlap, array = minimum(shared), idiom = false, saveonly = saveonly)
     rmw = cgen_rmw_hazard_arrays(body)
     union!(rmw, cgen_acc_read_hazard_arrays(body, loopvar))
     isempty(rmw) || return (synth = nothing, reason = :rmw, array = minimum(rmw), idiom = false, saveonly = saveonly)

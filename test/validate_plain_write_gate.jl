@@ -72,7 +72,8 @@ function validate_plain_write_gate(dir::String = joinpath(@__DIR__, "val-corpus"
     # 3. sabotage, one fresh process per guard
     src = joinpath(@__DIR__, "validate_ownership.jl")
     guards = (
-        ("overlap", "cgen_overlap_proven_arrays(body::Vector{NamedTuple}, thread_var::Symbol) = Set{Symbol}()", ["idm_overlap_plain", "idm_refuse_cond_read_nl"]),
+        # two checks refuse a shared write: the affine proof and the run of the index arithmetic
+        ("overlap", "begin cgen_overlap_proven_arrays(body::Vector{NamedTuple}, thread_var::Symbol) = Set{Symbol}(); cgen_write_shared_proven(body::Vector{NamedTuple}, thread_var::Symbol, bounds, known_consts) = Set{Symbol}() end", ["idm_overlap_plain", "idm_refuse_cond_read_nl"]),
         ("rmw", "cgen_rmw_hazard_arrays(body::Vector{NamedTuple}) = Set{Symbol}()", ["idm_gather_rmw", "asnap_readbefore"]),
         # the three guards of the save-only scalar relaxation; each control breaks exactly one of its conditions
         ("saveonly push", "cgen_ends_with_push(body::Vector{NamedTuple}, v::Symbol) = true", ["so_inner"]),

@@ -1,11 +1,7 @@
 isdefined(Main, :STADE) || include(joinpath(@__DIR__, "..", "src", "STADE.jl"))
 using Logging
 
-# test/ii-corpus holds the guard kernels that the GPU corpus cannot: the GPU stage still runs their loops one thread per index
-function ii_test_path(name)
-    path = joinpath(@__DIR__, "val-corpus", name * ".jl")
-    return isfile(path) ? path : joinpath(@__DIR__, "ii-corpus", name * ".jl")
-end
+ii_test_path(name) = joinpath(@__DIR__, "val-corpus", name * ".jl")
 ii_test_plan(name) = sort(string.(values(STADE.agen_ii_plan(STADE.parse_kernel(STADE.io_read_corpus_entry(ii_test_path(name)))))))
 
 # "" when the adjoint and the HVP with fuse_ii_loops pass the finite-difference and dot-product oracles in both stack modes

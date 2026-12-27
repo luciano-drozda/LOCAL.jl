@@ -162,6 +162,8 @@ function validate_offload(dir::String = joinpath(@__DIR__, "val-corpus"))
         # ii_* guard kernels (v0.13.0)
         # the host loops left are primal ones: a time loop, a loop over tiles, a sum into a local
         "ii_shared_elem" => 0, "ii_time_inplace" => 1, "ii_later_write" => 3, "ii_later_copy" => 1, "ii_index_forms" => 0,
+        # two threads write one element: the loop over them stays on the host or on one device thread (v0.14.0)
+        "ii_moving_bound" => 3, "ii_digit_alias" => 3, "gpu_shared_diagonal" => 3, "gpu_shared_half" => 0, "gpu_shared_stride" => 3,
         "local_iffirst" => 0, "local_linonly" => 3, "local_reuse" => 0, "local_twice" => 3, "cross_argread" => 1, "selfrace_conv" => 0, "selfrace_layout" => 0,
     )
     # kernel => decisions that MUST appear in the offload report of its adjoint: (verdict, reason, array).

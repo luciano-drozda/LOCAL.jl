@@ -106,6 +106,18 @@ function mc_roll_lit_long(y, x, out, n)
     out[1] = s
     return nothing
 end""", :refused),
+        ("mc_roll_lit_wide", """
+function mc_roll_lit_wide(y, x, out, n)
+    for i = 1:60
+        y[mod(i, 50) + 1] = x[i] * x[i]
+    end
+    s = 0.0
+    for k = 1:n
+        s = s + y[k] * y[k]
+    end
+    out[1] = s
+    return nothing
+end""", :refused),
         ("mc_roll_stride", """
 function mc_roll_stride(y, x, out, n)
     for i = 1:n
