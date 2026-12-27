@@ -24194,7 +24194,44 @@ function ii_array_intact(kernel_body, loop_body, arr)
     return isempty(later)
 end
 
-function ii_recomputable(kernel, loop_body, var, restored = Set{Symbol}())
+# True when every write to `arr` in `body[range]` pushes the element it overwrites; `target`, the loop itself, is skipped.
+function ii_writes_saved(body, range, target, arr, sites)
+    for idx in range
+        stmt = body[idx]
+        if stmt.kind == :assign
+            stmt.lhs isa Expr && stmt.lhs.args[1] == arr && !get(sites, agen_site_key(body, idx), false) && return false
+        elseif stmt.kind == :if
+            ii_writes_saved(stmt.then, eachindex(stmt.then), target, arr, sites) &&
+                ii_writes_saved(stmt.els, eachindex(stmt.els), target, arr, sites) || return false
+        elseif stmt.kind in (:for, :while) && stmt.body !== target
+            ii_writes_saved(stmt.body, eachindex(stmt.body), target, arr, sites) || return false
+        end
+    end
+    return true
+end
+
+# The other way an array still holds the loop's values at the backward position: every write that can run after the loop
+# pushes what it overwrites, so the reverse sweep has put it back by then.
+function ii_array_restored(kernel_body, loop_body, arr, active_map, sites, exempt)
+    (get(active_map, arr, false) && !(arr in exempt)) || return false
+    own = Set{Symbol}()
+    ii_array_writes_walk!(loop_body, nothing, Set{Symbol}([arr]), own)
+    isempty(own) || return false
+    path = ii_find_ancestor_path(kernel_body, loop_body, false)
+    path === nothing && return false
+    return all(path) do (level_body, idx, repeating)
+        ii_writes_saved(level_body, idx+1:length(level_body), loop_body, arr, sites) &&
+            (!repeating || ii_writes_saved(level_body, 1:idx-1, loop_body, arr, sites))
+    end
+end
+
+# What a kind at the backward position rebuilds, it rebuilds from arrays that are intact there, or restored by then.
+function ii_backward_rebuildable(kernel, stmt, vars, restored, active_map, sites, exempt)
+    saved = arr -> ii_array_restored(kernel.body, stmt.body, arr, active_map, sites, exempt)
+    return all(v -> ii_recomputable(kernel, stmt.body, v, restored, saved), vars)
+end
+
+function ii_recomputable(kernel, loop_body, var, restored = Set{Symbol}(), saved = _ -> false)
     written = Set{Symbol}()
     ii_assigned_vars!(kernel.body, written)
     defs = Dict{Symbol,Vector{Any}}()
@@ -24210,7 +24247,7 @@ function ii_recomputable(kernel, loop_body, var, restored = Set{Symbol}())
         if is_array
             # intact arrays keep their forward contents at the backward
             # position -- see ii_array_intact.
-            (v in written && !ii_array_intact(kernel.body, loop_body, v)) && return false
+            (v in written && !ii_array_intact(kernel.body, loop_body, v) && !saved(v)) && return false
         elseif haskey(defs, v) || v in written
             # a scalar neither assigned in this body nor anywhere in the
             # kernel is a loop index or a read-only argument -- nothing
@@ -24485,6 +24522,470 @@ function ii_versions_read(body::Vector{NamedTuple}, vars::Set{Symbol})
     return Set(v for v in keys(nw) if nw[v] >= 2 && any(p -> first_w[v] < p < last_w[v], get(reads, v, Int[])))
 end
 
+# ---- iteration independence: every fused loop runs its adjoint in FORWARD order, so no two iterations may share an element -----------
+# cgen_reduction_only_loop is the GPU split gate and trusts some accesses. This proof trusts one only: a gathered index is a permutation.
+# An index is a polynomial, Dict(sorted atoms => coefficient); an atom is a name or a (:div|:mod|:gather|:opaque, ...) tuple.
+ii_poly_const(c::Int) = c == 0 ? Dict{Vector{Any},Int}() : Dict{Vector{Any},Int}(Any[] => c)
+ii_poly_atom(a) = Dict{Vector{Any},Int}(Any[a] => 1)
+
+function ii_poly_add(p, q, s::Int = 1)
+    r = copy(p)
+    for (k, c) in q
+        r[k] = get(r, k, 0) + s * c
+        r[k] == 0 && delete!(r, k)
+    end
+    return r
+end
+
+function ii_poly_mul(p, q)
+    r = Dict{Vector{Any},Int}()
+    for (k, c) in p, (l, d) in q
+        m = sort!(Any[k; l]; by = hash)
+        r[m] = get(r, m, 0) + c * d
+        r[m] == 0 && delete!(r, m)
+    end
+    return r
+end
+
+# `div(div(x, a), b)` is `div(x, a*b)`, so that the mixed-radix digits of one fused index meet under one name
+function ii_poly_div(x, m)
+    if length(x) == 1
+        (k, c) = first(x)
+        c == 1 && length(k) == 1 && k[1] isa Tuple && k[1][1] == :div && return ii_poly_atom((:div, k[1][2], ii_poly_mul(k[1][3], m)))
+    end
+    return ii_poly_atom((:div, x, m))
+end
+
+# true when `name` occurs in the atom, at any depth
+ii_atom_uses(a, name::Symbol) = a === name ||
+    (a isa Tuple && any(x -> x isa Dict ? ii_poly_uses(x, name) : ii_atom_uses(x, name), a[2:end]))
+ii_poly_uses(p, name::Symbol) = any(k -> any(a -> ii_atom_uses(a, name), k), keys(p))
+
+# `env`: loop variable, names that change inside the loop, single-assignment definitions, arrays written, enclosing inner loops.
+# Returns nothing for an index it cannot express.
+function ii_poly_of(x, env, depth::Int = 0)
+    depth > 200 && return nothing
+    x isa Integer && return ii_poly_const(Int(x))
+    if x isa Symbol
+        (x === env.var || any(c -> c[1] === x, env.ctx)) && return ii_poly_atom(x)
+        haskey(env.defs, x) && return ii_poly_of(env.defs[x], env, depth + 1)
+        return x in env.changing ? nothing : ii_poly_atom(x)
+    end
+    x isa Expr || return nothing
+    if x.head == :ref
+        length(x.args) == 2 && !(x.args[1] in env.written) || return nothing
+        at = ii_poly_of(x.args[2], env, depth + 1)
+        return at === nothing ? nothing : ii_poly_atom((:gather, x.args[1], at))
+    end
+    x.head == :call || return nothing
+    f = x.args[1]
+    args = Any[ii_poly_of(a, env, depth + 1) for a in x.args[2:end]]
+    any(a -> a === nothing, args) && return nothing
+    f == :+ && return foldl(ii_poly_add, args)
+    f == :- && length(args) == 1 && return ii_poly_add(ii_poly_const(0), args[1], -1)
+    f == :- && length(args) == 2 && return ii_poly_add(args[1], args[2], -1)
+    f == :* && return foldl(ii_poly_mul, args)
+    f == :div && length(args) == 2 && return ii_poly_div(args[1], args[2])
+    f == :mod && length(args) == 2 && return ii_poly_atom((:mod, args[1], args[2]))
+    any(a -> ii_poly_uses(a, env.var) || any(c -> ii_poly_uses(a, c[1]), env.ctx), args) && return nothing
+    return ii_poly_atom((:opaque, f, args...))
+end
+
+# proves `p >= 0` for sizes and strides of at least 1: after `s -> s + 1` no coefficient is negative. With `h = div(n, 2)` in `p`,
+# `n` is first written `2h + r`, `r >= 0`.
+function ii_poly_nonneg(p)
+    halves = Dict{Any,Any}()
+    for k in keys(p), a in k
+        a isa Tuple && a[1] == :div && length(a[2]) == 1 && length(a[3]) == 1 || continue
+        (name, one) = first(a[2])
+        (none, divisor) = first(a[3])
+        one == 1 && length(name) == 1 && name[1] isa Symbol && isempty(none) && divisor > 0 && (halves[name[1]] = (a, divisor))
+    end
+    total = Dict{Vector{Any},Int}()
+    for (k, c) in p
+        term = ii_poly_const(c)
+        for a in k
+            value = if haskey(halves, a)
+                (half, divisor) = halves[a]
+                ii_poly_add(ii_poly_mul(ii_poly_const(divisor), ii_poly_add(ii_poly_atom(half), ii_poly_const(1))), ii_poly_atom((:rest, a)))
+            elseif a isa Tuple && a[1] == :rest
+                ii_poly_atom(a)
+            else
+                ii_poly_add(ii_poly_atom(a), ii_poly_const(1))
+            end
+            term = ii_poly_mul(term, value)
+        end
+        total = ii_poly_add(total, term)
+    end
+    return all(>=(0), values(total))
+end
+
+ii_poly_sign(p) = ii_poly_nonneg(ii_poly_add(p, ii_poly_const(1), -1)) ? 1 :
+    ii_poly_nonneg(ii_poly_add(ii_poly_const(-1), p, -1)) ? -1 : 0
+
+# `p = scale * name_atom + rest`: splits out the one atom that matches `pick`, or nothing when `p` is not linear in one such atom
+function ii_poly_linear(p, pick)
+    atom = nothing
+    scale = Dict{Vector{Any},Int}()
+    rest = Dict{Vector{Any},Int}()
+    for (k, c) in p
+        hits = findall(pick, k)
+        if isempty(hits)
+            rest[k] = c
+        else
+            length(hits) == 1 && (atom === nothing || atom == k[hits[1]]) || return nothing
+            atom = k[hits[1]]
+            scale = ii_poly_add(scale, Dict(Any[k[j] for j in eachindex(k) if j != hits[1]] => c))
+        end
+    end
+    return (atom = atom, scale = scale, rest = rest)
+end
+
+# lowest and highest value of `p` over the inner loops of `ctx`, innermost first
+function ii_poly_hull(p, env)
+    lo, hi = p, p
+    for n in length(env.ctx):-1:1
+        (name, first_value, last_value, step) = env.ctx[n]
+        step isa Integer || return nothing
+        outer = merge(env, (ctx = env.ctx[1:n-1],))
+        a = ii_poly_of(step > 0 ? first_value : last_value, outer)
+        b = ii_poly_of(step > 0 ? last_value : first_value, outer)
+        (a === nothing || b === nothing) && return nothing
+        ends = map((lo, hi), (true, false)) do q, low
+            lin = ii_poly_linear(q, x -> ii_atom_uses(x, name))
+            lin === nothing && return nothing
+            lin.atom === nothing && return q
+            lin.atom === name || return nothing
+            up = ii_poly_nonneg(lin.scale)
+            up || ii_poly_nonneg(ii_poly_add(ii_poly_const(0), lin.scale, -1)) || return nothing
+            ii_poly_add(lin.rest, ii_poly_mul(lin.scale, up == low ? a : b))
+        end
+        (ends[1] === nothing || ends[2] === nothing) && return nothing
+        lo, hi = ends
+    end
+    # a bound that moves with the loop variable cannot be compared between two iterations
+    (ii_poly_uses(lo, env.var) || ii_poly_uses(hi, env.var)) && return nothing
+    return (lo, hi)
+end
+
+# `p / m` when every term of `p` holds the factors of the one-term `m`, else nothing
+function ii_poly_quotient(p, m)
+    length(m) == 1 || return nothing
+    (factors, scale) = first(m)
+    out = Dict{Vector{Any},Int}()
+    for (k, c) in p
+        rest = copy(k)
+        for f in factors
+            at = findfirst(==(f), rest)
+            at === nothing && return nothing
+            deleteat!(rest, at)
+        end
+        c % scale == 0 || return nothing
+        out[rest] = div(c, scale)
+    end
+    return out
+end
+
+# how many values a digit takes, from 0: `mod(x, m)` takes m, `div(mod(x, b*m), b)` takes m. nothing when it has no bound
+function ii_digit_count(a)
+    a isa Tuple || return nothing
+    a[1] == :mod && return ii_poly_sign(a[3]) == 1 ? a[3] : nothing
+    a[1] == :div && length(a[2]) == 1 || return nothing
+    (k, c) = first(a[2])
+    c == 1 && length(k) == 1 && k[1] isa Tuple && k[1][1] == :mod || return nothing
+    count = ii_poly_quotient(k[1][3], a[3])
+    return count === nothing || ii_poly_sign(count) != 1 ? nothing : count
+end
+
+# `value = sum(weight * digit) + rest`: true when an order of the digits exists in which everything below a digit stays inside its
+# weight, so that equal values mean equal digits. `levels` are constant offsets that are multiples of an inner weight (`n` in `p + n`).
+function ii_nest_order(spans, items, step)
+    isempty(items) && return true
+    for n in eachindex(items)
+        (weight, count, shifts) = items[n]
+        room = ii_poly_add(ii_poly_mul(weight, ii_poly_const(shifts === nothing ? step : 1)), ii_poly_const(1), -1)
+        all(a -> all(b -> ii_poly_nonneg(ii_poly_add(room, ii_poly_add(a[2], b[1], -1), -1)), spans), spans) || continue
+        left = items[setdiff(1:length(items), n)]
+        if shifts !== nothing
+            above = Any[(ii_poly_add(s[1], e), ii_poly_add(s[2], e)) for (s, e) in zip(spans, shifts)]
+        elseif count === nothing
+            isempty(left) && return true
+            continue
+        else
+            top = ii_poly_mul(weight, ii_poly_add(count, ii_poly_const(1), -1))
+            above = Any[(s[1], ii_poly_add(s[2], top)) for s in spans]
+        end
+        ii_nest_order(above, left, step) && return true
+    end
+    return false
+end
+
+# how many values the loop variable takes, for a unit step and invariant bounds, else nothing
+function ii_loop_count(env, lo, hi, step)
+    step == 1 || step == -1 || return nothing
+    outside = merge(env, (ctx = Any[],))
+    a, b = ii_poly_of(lo, outside), ii_poly_of(hi, outside)
+    (a === nothing || b === nothing || ii_poly_uses(a, env.var) || ii_poly_uses(b, env.var)) && return nothing
+    return ii_poly_add(step == 1 ? ii_poly_add(b, a, -1) : ii_poly_add(a, b, -1), ii_poly_const(1))
+end
+
+# the digits of the loop variable that two equal values at this index position share; empty when the position says nothing
+function ii_position_digits(polys, envs, lo, hi, step)
+    weights = nothing
+    hulls = Any[]
+    rests = Any[]
+    for (p, env) in zip(polys, envs)
+        mine = Dict{Any,Any}()
+        rest = Dict{Vector{Any},Int}()
+        for (k, c) in p
+            hits = findall(a -> ii_atom_uses(a, env.var), k)
+            if isempty(hits)
+                rest[k] = c
+                continue
+            end
+            length(hits) == 1 || return Any[]
+            digit = k[hits[1]]
+            # a digit that also moves with an inner loop does not name the iteration
+            any(x -> ii_atom_uses(digit, x[1]), env.ctx) && return Any[]
+            weight = Dict(Any[k[j] for j in eachindex(k) if j != hits[1]] => c)
+            any(x -> ii_poly_uses(weight, x[1]), env.ctx) && return Any[]
+            mine[digit] = ii_poly_add(get(mine, digit, ii_poly_const(0)), weight)
+        end
+        weights === nothing || weights == mine || return Any[]
+        weights = mine
+        hull = ii_poly_hull(rest, env)
+        hull === nothing && return Any[]
+        push!(hulls, hull)
+        push!(rests, (rest, env))
+    end
+    (weights === nothing || isempty(weights)) && return Any[]
+    items = Any[]
+    for (digit, weight) in weights
+        sign = ii_poly_sign(weight)
+        sign == 0 && return Any[]
+        count = digit === first(envs).var ? ii_loop_count(first(envs), lo, hi, step) : ii_digit_count(digit)
+        count !== nothing && ii_poly_uses(count, first(envs).var) && (count = nothing)
+        # a negative weight is the same digit counted from its other end, which moves every access by the same constant
+        push!(items, (ii_poly_mul(weight, ii_poly_const(sign)), count, nothing))
+    end
+    lone = length(weights) == 1 && first(keys(weights)) === first(envs).var
+    factor = lone && step isa Integer ? max(1, abs(Int(step))) : 1
+    digits = collect(Any, keys(weights))
+    ii_nest_order(hulls, items, factor) && return digits
+    # offsets that step over an inner weight (`y[p + n]`) form a level of their own
+    levels = unique(Any[k for (rest, env) in rests for k in keys(rest)
+                        if !isempty(k) && !any(a -> any(c -> ii_atom_uses(a, c[1]), env.ctx), k)])
+    for level in levels
+        # the offsets are multiples of the largest common coefficient (`2n` for a block two rows high)
+        unit = Dict(level => abs(gcd(Int[get(rest, level, 0) for (rest, env) in rests])))
+        low = Any[]
+        shifts = Any[]
+        for (rest, env) in rests
+            high = Dict{Vector{Any},Int}(k => c for (k, c) in rest if ii_poly_quotient(Dict(k => c), unit) !== nothing)
+            any(x -> ii_poly_uses(high, x[1]), env.ctx) && return Any[]
+            hull = ii_poly_hull(ii_poly_add(rest, high, -1), env)
+            hull === nothing && return Any[]
+            push!(low, hull)
+            push!(shifts, high)
+        end
+        ii_nest_order(low, vcat(items, Any[(unit, nothing, shifts)]), factor) && return digits
+    end
+    return Any[]
+end
+
+# true when `x` is at least 0 in every iteration: a `mod`, a `div` of such a value, or linear in the loop variable and so at both ends
+function ii_never_negative(x, env, lo, hi)
+    if length(x) == 1
+        (k, c) = first(x)
+        if c == 1 && length(k) == 1 && k[1] isa Tuple && k[1][1] in (:mod, :div)
+            ii_poly_sign(k[1][3]) == 1 || return false
+            return k[1][1] == :mod || ii_never_negative(k[1][2], env, lo, hi)
+        end
+    end
+    lin = ii_poly_linear(x, a -> ii_atom_uses(a, env.var))
+    (lin === nothing || lin.atom !== env.var) && return false
+    return all((lo, hi)) do bound
+        at = ii_poly_of(bound, env)
+        at !== nothing && ii_poly_nonneg(ii_poly_add(ii_poly_mul(lin.scale, at), lin.rest))
+    end
+end
+
+# the digits known from an element's index give back the loop variable: `div(x, m)` with `mod(x, m)` is `x`. For a negative `x`
+# that fails (Julia's `div` truncates and its `mod` floors), hence the check.
+function ii_digits_recover(known::Set{Any}, env, lo, hi)
+    learn!(p) = begin
+        lin = ii_poly_linear(p, a -> ii_atom_uses(a, env.var))
+        (lin === nothing || lin.atom === nothing || lin.atom in known || ii_poly_sign(lin.scale) == 0) && return false
+        push!(known, lin.atom)
+        return true
+    end
+    grew = true
+    while grew
+        env.var in known && return true
+        grew = false
+        for a in collect(known)
+            a isa Tuple || continue
+            if a[1] == :gather
+                grew |= learn!(a[3])
+            elseif a[1] == :mod
+                high = first(keys(ii_poly_div(a[2], a[3])))[1]
+                high in known && ii_never_negative(a[2], env, lo, hi) && (grew |= learn!(a[2]))
+            end
+        end
+    end
+    return false
+end
+
+# every array reference of `body` with the inner loops around it
+function ii_accesses!(body, ctx, acc)
+    note!(e, write) = if e isa Expr
+        e.head == :ref && push!(get!(acc, e.args[1], Any[]), (write, e.args[2:end], ctx))
+        for a in (e.head == :ref ? e.args[2:end] : e.args)
+            note!(a, false)
+        end
+    end
+    for stmt in body
+        if stmt.kind == :assign
+            note!(stmt.lhs, true)
+            note!(stmt.rhs, false)
+        elseif stmt.kind == :if
+            note!(stmt.cond, false)
+            ii_accesses!(stmt.then, ctx, acc) && ii_accesses!(stmt.els, ctx, acc) || return false
+        elseif stmt.kind == :for
+            foreach(e -> note!(e, false), (stmt.lo, stmt.hi, stmt.step))
+            ii_accesses!(stmt.body, vcat(ctx, [(stmt.var, stmt.lo, stmt.hi, stmt.step)]), acc) || return false
+        else
+            return false
+        end
+    end
+    return true
+end
+
+# scalar assignments of `body` at any depth, inner loop counters included
+function ii_count_assigns!(body, count::Dict{Symbol,Int}, rhs::Dict{Symbol,Any})
+    for stmt in body
+        if stmt.kind == :assign
+            stmt.lhs isa Symbol || continue
+            count[stmt.lhs] = get(count, stmt.lhs, 0) + 1
+            rhs[stmt.lhs] = stmt.rhs
+        elseif stmt.kind == :if
+            ii_count_assigns!(stmt.then, count, rhs)
+            ii_count_assigns!(stmt.els, count, rhs)
+        else
+            stmt.kind == :for && (count[stmt.var] = get(count, stmt.var, 0) + 2)
+            ii_count_assigns!(stmt.body, count, rhs)
+        end
+    end
+    return nothing
+end
+
+ii_holds_loop(body, loop) = any(st -> st === loop || (st.kind == :if ? ii_holds_loop(st.then, loop) || ii_holds_loop(st.els, loop) :
+    st.kind in (:for, :while) && ii_holds_loop(st.body, loop)), body)
+
+# True when no two iterations of `stmt` touch one element of an array that the loop writes, or only ever add to it.
+# `only` restricts the question to one array.
+function ii_iterations_independent(kernel_body, stmt, only = nothing)
+    acc = Dict{Symbol,Vector{Any}}()
+    ii_accesses!(stmt.body, Any[], acc) || return false
+    written = Set{Symbol}(a for (a, uses) in acc if any(u -> u[1], uses))
+    isempty(written) && return true
+    count, rhs = Dict{Symbol,Int}(), Dict{Symbol,Any}()
+    ii_count_assigns!(stmt.body, count, rhs)
+    haskey(count, stmt.var) && return false
+    defs = Dict{Symbol,Any}()
+    # a size derived before the loop, assigned once in the whole kernel (`n_in = 2*n_node + n_edge`)
+    total, total_rhs = Dict{Symbol,Int}(), Dict{Symbol,Any}()
+    ii_count_assigns!(kernel_body, total, total_rhs)
+    for st in kernel_body
+        ii_holds_loop(NamedTuple[st], stmt) && break
+        st.kind == :assign && st.lhs isa Symbol && total[st.lhs] == 1 && !cgen_expr_has_ref(st.rhs) &&
+            all(s -> !haskey(total, s) || haskey(defs, s), cgen_expr_symbols(st.rhs)) && (defs[st.lhs] = st.rhs)
+    end
+    for (name, n) in count
+        # a name read before its assignment carries the previous iteration's value, so its assignment does not stand for it
+        n == 1 && haskey(rhs, name) && !cgen_expr_contains(rhs[name], name) &&
+            cgen_use_before_def(stmt.body, Set{Symbol}([name]), Dict{Symbol,Any}())[1] && (defs[name] = rhs[name])
+    end
+    changing = Set{Symbol}(keys(count))
+    for arr in written
+        only === nothing || arr === only || continue
+        cgen_array_accumulate_only(stmt.body, arr) && continue
+        uses = acc[arr]
+        rank = length(uses[1][2])
+        all(u -> length(u[2]) == rank, uses) || return false
+        envs = Any[(var = stmt.var, changing = changing, defs = defs, written = written, ctx = u[3]) for u in uses]
+        known = Set{Any}()
+        for d in 1:rank
+            polys = Any[ii_poly_of(u[2][d], env) for (u, env) in zip(uses, envs)]
+            any(p -> p === nothing, polys) && continue
+            union!(known, ii_position_digits(polys, envs, stmt.lo, stmt.hi, stmt.step))
+        end
+        ii_digits_recover(known, merge(envs[1], (ctx = Any[],)), stmt.lo, stmt.hi) || return false
+    end
+    return true
+end
+
+# ---- the forward position: `:independent` runs the loop's adjoint before the adjoints of everything that follows the loop ----------
+# Names read and names written anywhere in `body`.
+function ii_touched!(body, reads::Set{Symbol}, writes::Set{Symbol})
+    for stmt in body
+        if stmt.kind == :assign
+            if stmt.lhs isa Symbol
+                push!(writes, stmt.lhs)
+            else
+                push!(writes, stmt.lhs.args[1])
+                foreach(a -> cgen_expr_symbols(a, reads), stmt.lhs.args[2:end])
+            end
+            cgen_expr_symbols(stmt.rhs, reads)
+        elseif stmt.kind == :if
+            cgen_expr_symbols(stmt.cond, reads)
+            ii_touched!(stmt.then, reads, writes)
+            ii_touched!(stmt.els, reads, writes)
+        else
+            if stmt.kind == :for
+                foreach(e -> cgen_expr_symbols(e, reads), (stmt.lo, stmt.hi, stmt.step))
+                push!(writes, stmt.var)
+            else
+                cgen_expr_symbols(stmt.cond, reads)
+            end
+            ii_touched!(stmt.body, reads, writes)
+        end
+    end
+    return reads, writes
+end
+
+# True when nothing that runs after `stmt` writes what the loop reads, or writes what it writes except by adding to it. Those
+# writes' adjoints must run first. A surrounding loop runs its whole body again, so it needs one element per iteration.
+function ii_forward_fusion_safe(kernel, stmt, active_map)
+    kinds = kernel.sig.kinds
+    active(v) = get(kinds, v, nothing) in (:scalar_float, :array_float) && get(active_map, v, false)
+    reads, writes = ii_touched!(stmt.body, Set{Symbol}(), Set{Symbol}())
+    read_floats = Symbol[v for v in reads if active(v) && !(kinds[v] == :scalar_float && v in writes)]
+    written_arrays = Symbol[v for v in writes if active(v) && kinds[v] == :array_float]
+    path = ii_find_ancestor_path(kernel.body, stmt.body, false)
+    path === nothing && return false
+    for level in eachindex(path)
+        (level_body, idx, _) = path[level]
+        after = level_body[idx+1:end]
+        _, later = ii_touched!(after, Set{Symbol}(), Set{Symbol}())
+        any(v -> v in later, read_floats) && return false
+        all(a -> !(a in later) || (cgen_array_accumulate_only(stmt.body, a) && cgen_array_accumulate_only(after, a)),
+            written_arrays) || return false
+        level == length(path) && break
+        (outer_body, outer_idx, _) = path[level+1]
+        outer = outer_body[outer_idx]
+        outer.kind in (:for, :while) || continue
+        _, again = ii_touched!(outer.body, Set{Symbol}(), Set{Symbol}())
+        for v in union(read_floats, written_arrays)
+            v in again || continue
+            kinds[v] == :array_float || return false
+            cgen_array_accumulate_only(outer.body, v) && continue
+            outer.kind == :for && ii_iterations_independent(kernel.body, outer, v) || return false
+        end
+    end
+    return true
+end
+
 function snap_ii_classify(stmt, kernel, value_needed, known_consts, active_map, plan = nothing)
     stmt.kind == :for || return :none
     # a loop that writes a restored integer (see snap_itbr_vars) pushes it on every iteration, which no fusing kind replays
@@ -24500,6 +25001,7 @@ function snap_ii_classify(stmt, kernel, value_needed, known_consts, active_map, 
     # no separate threading needed, unlike cgen_body/jgen_body's own outer_defs parameter.
     synth = cgen_reduction_only_loop(stmt.body, stmt.var, known_consts, cgen_scalar_def_map(kernel.body))
     synth === nothing && return :none
+    ii_iterations_independent(kernel.body, stmt) || return :none
     local_names = cgen_locally_assigned_scalars(stmt.body)
     redvars = cgen_scalar_reduction_vars(stmt.body)
     # active_map gate first, matching snap_assign_site_decision's own
@@ -24565,21 +25067,24 @@ function snap_ii_classify(stmt, kernel, value_needed, known_consts, active_map, 
         ii_body_scalar_reads_own_array_write(stmt.body))
         return :none
     end
+    # Every kind but :independent keeps the adjoint at the backward position and rebuilds the fused vars there, with
+    # live-ins supplied by the ordinary restore machinery. All of them must be rebuildable from what is still intact.
+    # (an escaping write asks this of every fused var; otherwise an accumulator is never rebuilt, so it need not be)
+    restored = setdiff(value_needed, vn_local)
+    recomputable = has_escape ? all(v -> ii_recomputable(kernel, stmt.body, v, restored), vn_local) :
+        ii_backward_rebuildable(kernel, stmt, vn_ind, restored, active_map, snap_value_needed_sites(kernel; ii_plan = nothing),
+                                snap_exempt_vars(kernel, value_needed))
     if has_escape
-        # Nothing moves, so the snapshots must go instead: every fused
-        # var has to be rebuildable at the backward position, with
-        # live-ins supplied by the ordinary restore machinery.
-        restored = setdiff(value_needed, vn_local)
-        all(v -> ii_recomputable(kernel, stmt.body, v, restored), vn_local) || return :none
-        return :recompute
+        return recomputable ? :recompute : :none
+    elseif !isempty(vn_red) || defer
+        return !recomputable ? :none : (!isempty(vn_red) && isempty(vn_ind)) ? :reduction : :mixed
     end
-    if !isempty(vn_red) && !isempty(vn_ind)
-        return :mixed
-    elseif !isempty(vn_red)
-        return :reduction
-    else
-        return defer ? :mixed : :independent
-    end
+    ii_forward_fusion_safe(kernel, stmt, active_map) && return :independent
+    # something later writes what the loop touches, so its adjoint stays at the backward position, as for an escaping write
+    (ii_body_has_surviving_snapshot(stmt.body, kernel.sig.kinds, active_map, snap_value_needed_sites(kernel),
+                                    vn_local, snap_collect_reassigned_all(kernel.body)) ||
+     ii_body_scalar_reads_own_array_write(stmt.body)) && return :none
+    return recomputable ? :recompute : :none
 end
 
 function agen_ii_classify(stmt, kernel, value_needed, known_consts, active_map, plan = nothing)
@@ -24597,6 +25102,7 @@ function agen_ii_classify(stmt, kernel, value_needed, known_consts, active_map, 
     # no separate threading needed, unlike cgen_body/jgen_body's own outer_defs parameter.
     synth = cgen_reduction_only_loop(stmt.body, stmt.var, known_consts, cgen_scalar_def_map(kernel.body))
     synth === nothing && return :none
+    ii_iterations_independent(kernel.body, stmt) || return :none
     local_names = cgen_locally_assigned_scalars(stmt.body)
     redvars = cgen_scalar_reduction_vars(stmt.body)
     vn_local = Set(v for v in intersect(value_needed, union(local_names, redvars)) if get(active_map, v, false))
@@ -24651,21 +25157,24 @@ function agen_ii_classify(stmt, kernel, value_needed, known_consts, active_map, 
         ii_body_scalar_reads_own_array_write(stmt.body))
         return :none
     end
+    # Every kind but :independent keeps the adjoint at the backward position and rebuilds the fused vars there, with
+    # live-ins supplied by the ordinary restore machinery. All of them must be rebuildable from what is still intact.
+    # (an escaping write asks this of every fused var; otherwise an accumulator is never rebuilt, so it need not be)
+    restored = setdiff(value_needed, vn_local)
+    recomputable = has_escape ? all(v -> ii_recomputable(kernel, stmt.body, v, restored), vn_local) :
+        ii_backward_rebuildable(kernel, stmt, vn_ind, restored, active_map, agen_value_needed_sites(kernel; ii_plan = nothing),
+                                agen_exempt_vars(kernel, value_needed))
     if has_escape
-        # Nothing moves, so the snapshots must go instead: every fused
-        # var has to be rebuildable at the backward position, with
-        # live-ins supplied by the ordinary restore machinery.
-        restored = setdiff(value_needed, vn_local)
-        all(v -> ii_recomputable(kernel, stmt.body, v, restored), vn_local) || return :none
-        return :recompute
+        return recomputable ? :recompute : :none
+    elseif !isempty(vn_red) || defer
+        return !recomputable ? :none : (!isempty(vn_red) && isempty(vn_ind)) ? :reduction : :mixed
     end
-    if !isempty(vn_red) && !isempty(vn_ind)
-        return :mixed
-    elseif !isempty(vn_red)
-        return :reduction
-    else
-        return defer ? :mixed : :independent
-    end
+    ii_forward_fusion_safe(kernel, stmt, active_map) && return :independent
+    # something later writes what the loop touches, so its adjoint stays at the backward position, as for an escaping write
+    (ii_body_has_surviving_snapshot(stmt.body, kernel.sig.kinds, active_map, agen_value_needed_sites(kernel),
+                                    vn_local, agen_collect_reassigned_all(kernel.body)) ||
+     ii_body_scalar_reads_own_array_write(stmt.body)) && return :none
+    return recomputable ? :recompute : :none
 end
 
 # Recurses into a failed loop's `:for` children and `:if` branches

@@ -32,7 +32,9 @@ function validate_ii_coverage(dir::String = joinpath(@__DIR__, "val-corpus"))
     # idiom rule of the GPU split gate can see that; the strict rule that fuse_ii_loops uses must keep refusing it.
     # If the strict rule starts accepting idioms, this number rises above 0 and the AD output changes.
     # ii_multiversion: 0.4.4 classified two of its loops and produced a wrong adjoint (the weight scalar is reassigned per tap).
-    CEILINGS = Dict{String,Int}("idm_src_consume" => 0, "ii_multiversion" => 0)
+    # ii_* from ii_shared_elem on: each pins a condition of the independence proof or of the fused position (v0.13.0).
+    CEILINGS = Dict{String,Int}("idm_src_consume" => 0, "ii_multiversion" => 0, "ii_shared_elem" => 0, "ii_time_inplace" => 0,
+                                "ii_later_write" => 1, "ii_later_copy" => 0)
     EXPECTED = Dict{String,Int}(
         "remat_unused_stack" => 0, "idm_slots" => 0, "idm_zerotrip" => 0, "idm_acc_two" => 0, "idm_tile" => 2, "idm_dup_write" => 0,
         "idm_refuse_cond_read" => 0, "idm_refuse_cond_read_nl" => 0, "idm_refuse_scalar_read" => 0, "idm_refuse_consume_gap" => 0,
@@ -84,6 +86,7 @@ function validate_ii_coverage(dir::String = joinpath(@__DIR__, "val-corpus"))
         "lin_carried_sum" => 0, "lin_carried_scale" => 0,
         # gat_* (v0.4.28): affine stencils and their refusals; measured with v0.4.28
         "gat_accum_out" => 0, "gat_alias" => 0, "gat_const_idx" => 0, "gat_diff1" => 0, "gat_inplace_seq" => 0, "gat_nonlinear" => 0, "gat_pingpong" => 0, "gat_reduce_scalar" => 0, "gat_reverse" => 0, "gat_rows" => 0, "gat_stride" => 0, "gat_sum_scalar" => 0, "gat_two_targets" => 0, "gat_wide" => 0,
+        "ii_shared_elem" => 0, "ii_time_inplace" => 0, "ii_later_write" => 1, "ii_later_copy" => 0, "ii_index_forms" => 5,
         "if_top_two" => 0, "inplace_stencil_if" => 0, "nest_if" => 0, "nest_if_scalar" => 0, "retire_if" => 0, "retire_in_if" => 0, "retire_nested" => 0,
     )
 

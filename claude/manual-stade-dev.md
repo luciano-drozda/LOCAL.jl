@@ -3328,5 +3328,15 @@ A second defect was in a draw, not in an anchor. The `uc_zinit` case of `validat
 
 **v0.12.0: a loop-local float that the head can replay is not saved.** Before, a loop body such as `uc = u[idx]; p = max(uc, 0.0)` saved the old value of `uc` and `p` in each iteration. That value came from the previous iteration, so the GPU stage could not split the loop. In a time loop, `burgers2d_multi` ran each cell loop on one GPU thread. It now saves 4 values for each cell and pair of steps, against 16 before. On the V100 its adjoint memory is equal to that of the inline form, and its adjoint time at 1024×1024 cells is within 1 %. See "Cross-iteration restores" for the conditions. With `keep_push_pop = true` the generated code of the test kernels did not change.
 
-Open defect, older than v0.12.0: with `fuse_ii_loops = true`, the classifier can leave a time loop unreversed around an inner loop with a local float. The adjoint is then wrong, also with `keep_push_pop = true`. `local_depwritten` with an added time loop shows it. The GPU stage kept the time loop on the host in the cases tried.
+**v0.13.0: `fuse_ii_loops` proves what it reorders.** Every fused kind emits the adjoint of the loop in forward order. The only independence test was the split test of the GPU stage (`cgen_reduction_only_loop`). It accepts a fixed index that each iteration writes, and two loops that write `y[i]` under a time loop. The adjoint was then wrong, also with `keep_push_pop = true`. Three conditions now apply.
+
+1. `ii_iterations_independent`: no two iterations may share an element of an array that the loop writes, unless each access only adds to it. The proof reads indices as polynomials. It proves affine strides, flat multi-dimensional indices, `div` and `mod` digit pairs and reversed indices. It refuses the loop when it cannot prove this.
+2. `ii_forward_fusion_safe`: an `:independent` loop runs its adjoint at the forward position. No later statement may write what the loop reads. Otherwise the loop can become `:recompute`.
+3. `ii_backward_rebuildable`: the other kinds rebuild locals at the backward position. The arrays that they read must not change later, or a snapshot must restore them. Before, `:reduction` and `:mixed` did not check this.
+
+Two rules trust the kernel. A gathered index of a write is a permutation, as in the GPU stage. A symbolic size in an index is at least 1. The fused plans of the earlier corpus and benchmark kernels did not change. Test: `test/validate_ii_independence.jl`, with 5 kernels in `val-corpus/` and 2 in `ii-corpus/`.
+
+Open defect of the GPU stage, found by this work: a loop that writes one element from several iterations can still run one thread per index. `test/ii-corpus/ii_moving_bound.jl` and `ii_digit_alias.jl` show it. On a V100 their adjoint and HVP are wrong, with fusing on or off. So they are not in the GPU corpus.
+
+Open defect of the AD stage, older than v0.12.0: a loop that carries an integer and uses it as an index (`k = off`, then `off = 2 * i`, then `y[k + 1] = ...`) gives a wrong adjoint and HVP. The reverse loop computes `k` again in the wrong order.
 
