@@ -88,6 +88,7 @@ function validate_ii_coverage(dir::String = joinpath(@__DIR__, "val-corpus"))
         "gat_accum_out" => 0, "gat_alias" => 0, "gat_const_idx" => 0, "gat_diff1" => 0, "gat_inplace_seq" => 0, "gat_nonlinear" => 0, "gat_pingpong" => 0, "gat_reduce_scalar" => 0, "gat_reverse" => 0, "gat_rows" => 0, "gat_stride" => 0, "gat_sum_scalar" => 0, "gat_two_targets" => 0, "gat_wide" => 0,
         "ii_shared_elem" => 0, "ii_time_inplace" => 0, "ii_later_write" => 1, "ii_later_copy" => 0, "ii_index_forms" => 5,
         "ii_moving_bound" => 0, "ii_digit_alias" => 0, "gpu_shared_diagonal" => 0, "gpu_shared_half" => 0, "gpu_shared_stride" => 0,
+        "fm_loss" => 7, "framed_jacobi2d" => 0, "framed_jacobi3d" => 0,
         "if_top_two" => 0, "inplace_stencil_if" => 0, "nest_if" => 0, "nest_if_scalar" => 0, "retire_if" => 0, "retire_in_if" => 0, "retire_nested" => 0,
     )
 
@@ -128,4 +129,4 @@ function validate_ii_coverage(dir::String = joinpath(@__DIR__, "val-corpus"))
     return bad
 end
 
-validate_ii_coverage()
+validate_ii_coverage() == 0 || exit(1)

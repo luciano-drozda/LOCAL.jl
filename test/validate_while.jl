@@ -9,7 +9,7 @@ using Random
 # Three things are checked here, not one. The four oracles on every
 # positive kernel, the two parse refusals, and the keep_push_pop = false
 # refusal. A refusal with no test is a refusal that can silently turn into
-# an acceptance.
+# an acceptance. The last checks pin where the device code puts a `while`.
 
 const WHILE_DIR = joinpath(@__DIR__, "while-corpus")
 
@@ -101,27 +101,23 @@ function validate_while(; trials::Int = 3, int_lo::Int = 0, int_hi::Int = 4)
                    "no trip count",
                    p -> STADE.stade_adjoint(STADE.io_read_corpus_entry(p); keep_push_pop = false))
 
-    # A while must never reach a device kernel body. cgen_body keeps the
-    # loop on the host; this pins the guard behind that decision.
-    checks += 1
-    msg = try
-        STADE.cgen_device_body(NamedTuple[(kind = :while, cond = :(i < n), body = NamedTuple[])],
-                               :__tid, STADE.cgen_backend_cuda(), Set{Symbol}(),
-                               Set{Symbol}(), Set{Symbol}())
-        ""
-    catch e
-        sprint(showerror, e)
+    # A while outside every split loop stays on the host. A while inside a split loop runs in its thread (validate_while_in_thread.jl).
+    function holds_user_while(e)
+        e isa Expr || return false
+        e.head === :while && occursin("i_k <= i_n", string(e.args[1])) && return true
+        return any(holds_user_while, e.args)
     end
-    if occursin("cannot run inside a device kernel", msg)
-        println(rpad("while refused inside a device kernel", 46), " ok")
-    else
-        bad += 1
-        println(rpad("while refused inside a device kernel", 46), " FAIL  ", first(msg, 80))
+    primal = STADE.io_read_corpus_entry(joinpath(WHILE_DIR, "while_count.jl"))
+    for (label, plan) in (("cuda", STADE.stade_gpu(primal, STADE.cgen_backend_cuda())), ("jacc", STADE.stade_jacc(primal)))
+        checks += 1
+        ok = holds_user_while(plan.host) && !any(holds_user_while, plan.kernels)
+        ok || (bad += 1)
+        println(rpad("while stays on the host ($label)", 46), ok ? " ok" : " FAIL")
     end
 
-    println("\n", checks, " refusal checks run",
+    println("\n", checks, " refusal and placement checks run",
             bad == 0 ? "   all while checks passed" : "   *** $bad NOT OK ***")
     return bad
 end
 
-validate_while()
+validate_while() == 0 || exit(1)
