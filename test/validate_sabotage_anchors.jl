@@ -142,6 +142,16 @@ function validate_sabotage_anchors(dir::String = @__DIR__)
         out = redirect_stdout(() -> sab_read("include($(repr(broken)))\nprintln(\"RESULT 1\")"), devnull)
         check(out == "RESULT 0\n", "runner: a sabotaged copy that does not load is not caught")
         check(sab_read("include($(repr(sound)))\nmissing_function()") == "ERR", "runner: an error after the copy has loaded is a catch")
+        quiet(script) = redirect_stdout(() -> sab_read(script), devnull)
+        die = "ccall(:raise, Cint, (Cint,), 9)"
+        check(quiet("include($(repr(sound)))\n$die") == "RESULT 0\n", "runner: a run that is killed twice is not caught")
+        check(quiet("include($(repr(sound)))\nexit(3)") == "RESULT 0\n", "runner: a run that exits with no Julia error is not caught")
+        once = joinpath(tmp, "once")
+        check(quiet("isfile($(repr(once))) || (touch($(repr(once))); $die)\nprintln(\"RESULT 1\")") == "RESULT 1\n", "runner: a run that is killed once runs again")
+        out = withenv("SAB_NOFF" => "1") do
+            quiet("println(\"FAIL x\"); flush(stdout)\n$die")
+        end
+        check(out == "RESULT 1\n", "runner: a FAIL line before a death is a catch")
     end
 
     # 3. the real files against the real STADE.jl
