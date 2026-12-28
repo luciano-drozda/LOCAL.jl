@@ -531,4 +531,6 @@ function validate_corpus_gpu(dir::String = "val-corpus"; trials::Int = 3,
     return results
 end
 
-validate_corpus_gpu()
+if abspath(PROGRAM_FILE) == @__FILE__
+    count(r -> r.status != :ok, validate_corpus_gpu()) == 0 || exit(1)
+end

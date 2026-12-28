@@ -107,4 +107,4 @@ function collect_offenders!(e, offenders, sites)
     return nothing
 end
 
-validate_stack_index_hoist()
+validate_stack_index_hoist() == 0 || exit(1)

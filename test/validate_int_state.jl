@@ -348,4 +348,4 @@ function validate_int_state(; trials::Int = 3)
     return bad
 end
 
-validate_int_state()
+validate_int_state() == 0 || exit(1)

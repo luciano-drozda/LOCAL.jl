@@ -289,4 +289,4 @@ function validate_ddp(; dir::String = joinpath(@__DIR__, "val-corpus"),
     return bad
 end
 
-validate_ddp()
+validate_ddp() == 0 || exit(1)

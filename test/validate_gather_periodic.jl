@@ -513,4 +513,4 @@ function validate_gather_periodic(; phases = (:units, :sabotage), slice = 1:type
     println("\n", bad == 0 ? "all periodic gather checks passed" : "*** $bad periodic gather check(s) failed ***")
     return bad
 end
-abspath(PROGRAM_FILE) == abspath(joinpath(@__DIR__, "validate_gather_periodic.jl")) && validate_gather_periodic(; phases = (:units, :sabotage))
+abspath(PROGRAM_FILE) == abspath(joinpath(@__DIR__, "validate_gather_periodic.jl")) && exit(validate_gather_periodic(; phases = (:units, :sabotage)) == 0 ? 0 : 1)

@@ -689,4 +689,4 @@ function validate_gather_framed(; phases = (:units, :corpus, :offload, :sabotage
     println("\n", bad == 0 ? "all framed gather checks passed" : "*** $bad framed gather check(s) failed ***")
     return bad
 end
-abspath(PROGRAM_FILE) == abspath(joinpath(@__DIR__, "validate_gather_framed.jl")) && validate_gather_framed(; phases = (:units, :corpus, :offload, :sabotage))
+abspath(PROGRAM_FILE) == abspath(joinpath(@__DIR__, "validate_gather_framed.jl")) && exit(validate_gather_framed(; phases = (:units, :corpus, :offload, :sabotage)) == 0 ? 0 : 1)

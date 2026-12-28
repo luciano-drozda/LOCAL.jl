@@ -176,4 +176,4 @@ function validate_ddp_roles(dir::String = joinpath(@__DIR__, "val-corpus"))
     return bad
 end
 
-validate_ddp_roles()
+validate_ddp_roles() == 0 || exit(1)

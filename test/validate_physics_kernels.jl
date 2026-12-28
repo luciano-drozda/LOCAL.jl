@@ -284,12 +284,23 @@ end
 
 ph_all() = [ph_spec_mg, ph_spec_jacobi2d, ph_spec_cg, ph_spec_power, ph_spec_gs1d, ph_spec_kepler, ph_spec_colebrook, ph_spec_saha, ph_spec_react, ph_spec_heat]
 
-if abspath(PROGRAM_FILE) == @__FILE__
-    want = Set(ARGS)
+# the pass limits of validate_counted_physics.jl; tan_fd has the limit of the other finite differences
+ph_passes(r) = !haskey(r, :error) && r[:primal] < 1e-6 && r[:tan_ref] < 1e-6 && r[:dotprod] < 1e-9 &&
+               r[:tan_fd] < 1e-3 && r[:grad_fd] < 1e-3 && r[:hvp_fd] < 1e-3
+
+function ph_main(want)
+    bad = 0; checks = 0
     for mk in ph_all()
         spec = mk()
         (isempty(want) || replace(spec.file, ".jl" => "") in want) || continue
         r = try ph_check(spec) catch e; Dict(:error => first(sprint(showerror, e, catch_backtrace()), 600)); end
-        println(rpad(spec.file, 22), join(["$k=$(v isa Float64 ? round(v, sigdigits = 3) : v)" for (k, v) in sort(collect(r); by = first)], "  "))
+        checks += 1; ok = ph_passes(r); bad += !ok
+        println(rpad(spec.file, 22), ok ? "ok    " : "FAIL  ", join(["$k=$(v isa Float64 ? round(v, sigdigits = 3) : v)" for (k, v) in sort(collect(r); by = first)], "  "))
     end
+    println("\n", checks - bad, "/", checks, " physics kernels passed", bad == 0 ? "" : "   *** $bad NOT OK ***")
+    return checks == 0 ? 1 : bad
+end
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    exit(ph_main(Set(ARGS)) == 0 ? 0 : 1)
 end

@@ -3162,6 +3162,7 @@ julia validate_battle_status.jl          # loop status of battle-corpus, against
 julia validate_battle_random.jl          # 200 random nests, four modes, against battle_known_random.tsv (v0.14.1)
 julia validate_battle_while.jl           # 200 random while bodies, against battle_known_while.tsv if it exists (v0.14.1)
 julia validate_corpus_gpu.jl             # live device parity -- needs a real GPU
+julia validate_exit_codes.jl             # every validator sets the exit code from its checks, seconds (v0.14.3)
 ```
 
 `validate_zerotrip.jl` deletes the `.yaml` baselines it wrote. It draws every
@@ -3348,4 +3349,6 @@ This work also found a defect of the GPU stage: a loop that writes one element f
 **v0.14.1: nine tests of the suite run again.** Each one stopped before it checked anything. Five tests did not find the benchmark kernels. Their default path is now `benchmarks/stade_vs_jax/kernels`. One test needs `.gitignore`, so a job package must include it. The three battle scripts needed arguments and had no pass or fail. With no argument, each one now runs its whole set. The rows that are not `ok` must be exactly the rows of its `battle_known_*.tsv` file. A new row fails. A listed row that does not appear also fails. Read a new row before you add it to the list. No file in `src` changed. The three reports of v0.14.0 are equal to the reports of v0.12.0.
 
 **v0.14.2: two tests fail when a check fails.** `validate_while.jl` and `validate_ii_coverage.jl` printed `NOT OK` and exited with code 0. Both now exit with code 1. `validate_while.jl` expected `cgen_device_body` to refuse a `while`. v0.5.8 removed that refusal on purpose. The test now checks that a `while` outside every split loop stays on the host, in CUDA and in JACC. `validate_ii_coverage.jl` had no baseline for `fm_loss` (7), `framed_jacobi2d` (0) and `framed_jacobi3d` (0). Other validators can still exit with code 0 after a failed check, so read their last line.
+
+**v0.14.3: every test sets its exit code.** 21 more validators printed a failed check and exited with code 0, among them `validate_corpus.jl`, `validate_corpus_flags.jl` and `validate_zerotrip.jl`. Each one now exits with code 1. `validate_physics_kernels.jl` had no pass or fail: it now uses the limits of `validate_counted_physics.jl`. Including `validate_corpus.jl` or `validate_corpus_gpu.jl` now only defines the function, so a script that includes one must call it. `validate_exit_codes.jl` fails when a validator drops the value of a `validate_*` call. It reads the files and cannot see a validator that only prints, so give each new validator a pass or fail.
 

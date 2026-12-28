@@ -265,4 +265,4 @@ function validate_conv_contraction(; phases = (:units, :end, :sabotage), slice =
     println("\n", bad == 0 ? "all conv contraction checks passed" : "*** $bad conv contraction check(s) failed ***")
     return bad
 end
-abspath(PROGRAM_FILE) == abspath(joinpath(@__DIR__, "validate_conv_contraction.jl")) && validate_conv_contraction(; phases = (:units, :end, :sabotage))
+abspath(PROGRAM_FILE) == abspath(joinpath(@__DIR__, "validate_conv_contraction.jl")) && exit(validate_conv_contraction(; phases = (:units, :end, :sabotage)) == 0 ? 0 : 1)

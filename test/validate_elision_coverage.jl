@@ -108,4 +108,4 @@ function validate_elision_coverage(dir::String = joinpath(@__DIR__, "val-corpus"
     return bad
 end
 
-validate_elision_coverage()
+validate_elision_coverage() == 0 || exit(1)

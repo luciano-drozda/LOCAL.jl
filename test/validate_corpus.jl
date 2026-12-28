@@ -91,4 +91,6 @@ function validate_corpus(dir::String = "val-corpus"; trials::Int = 8, keep_push_
     return results
 end
 
-validate_corpus()
+if abspath(PROGRAM_FILE) == @__FILE__
+    count(r -> r.status != :ok, validate_corpus()) == 0 || exit(1)
+end

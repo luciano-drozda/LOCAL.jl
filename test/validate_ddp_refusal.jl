@@ -221,4 +221,4 @@ function validate_ddp_refusal(dir::String = joinpath(@__DIR__, "val-corpus"))
     return bad
 end
 
-validate_ddp_refusal()
+validate_ddp_refusal() == 0 || exit(1)

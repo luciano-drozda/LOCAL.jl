@@ -100,4 +100,4 @@ function validate_ddp_zeroed(dir::String = joinpath(@__DIR__, "val-corpus"))
     return bad
 end
 
-validate_ddp_zeroed()
+validate_ddp_zeroed() == 0 || exit(1)

@@ -401,4 +401,4 @@ function validate_write_overlap()
     return bad
 end
 
-validate_write_overlap()
+validate_write_overlap() == 0 || exit(1)

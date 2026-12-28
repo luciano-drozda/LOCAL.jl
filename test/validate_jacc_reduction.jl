@@ -239,4 +239,4 @@ function validate_jacc_reduction()
     return bad
 end
 
-validate_jacc_reduction()
+validate_jacc_reduction() == 0 || exit(1)

@@ -131,4 +131,4 @@ function validate_gpu_callees(dir::String = joinpath(@__DIR__, "val-corpus"))
     return bad
 end
 
-validate_gpu_callees()
+validate_gpu_callees() == 0 || exit(1)

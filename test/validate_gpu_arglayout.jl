@@ -97,4 +97,4 @@ function validate_gpu_arglayout(dir::String = joinpath(@__DIR__, "val-corpus"))
     return bad
 end
 
-validate_gpu_arglayout()
+validate_gpu_arglayout() == 0 || exit(1)

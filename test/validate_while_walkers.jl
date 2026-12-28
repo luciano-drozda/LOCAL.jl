@@ -135,4 +135,4 @@ function validate_while_walkers()
     return bad
 end
 
-validate_while_walkers()
+validate_while_walkers() == 0 || exit(1)

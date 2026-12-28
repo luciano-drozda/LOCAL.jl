@@ -220,4 +220,4 @@ function collect_temp_defs!(e, defs)
     return nothing
 end
 
-validate_cse()
+validate_cse() == 0 || exit(1)

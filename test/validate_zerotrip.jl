@@ -83,4 +83,4 @@ function validate_zerotrip(dir::String = joinpath(@__DIR__, "val-corpus");
     return bad
 end
 
-validate_zerotrip()
+validate_zerotrip() == 0 || exit(1)
