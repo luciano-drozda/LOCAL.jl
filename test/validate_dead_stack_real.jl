@@ -7,7 +7,7 @@
 #   STADE_KIT_KERNELS=<kit kernels dir> [STADE_KIT_TOOLS=<kit tools dir>] [DS_SIZE=tiny|small] julia validate_dead_stack_real.jl
 get!(ENV, "OWN_FUSE", "1")
 include(joinpath(@__DIR__, "validate_ownership.jl"))
-kd = joinpath(get(ENV, "STADE_KIT_KERNELS", "/home/claude/bench/pkg/kernels"), "nn")
+kd = joinpath(get(ENV, "STADE_KIT_KERNELS", joinpath(@__DIR__, "..", "benchmarks", "stade_vs_jax", "kernels")), "nn")
 bad = 0
 check(ok, msg) = (println(rpad(ok ? "ok" : "FAIL", 6), msg); ok || (global bad += 1))
 src = Meta.parse(read(joinpath(kd, "unet2.jl"), String))

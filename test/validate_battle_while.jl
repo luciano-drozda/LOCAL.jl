@@ -62,10 +62,10 @@ function bw_run(count::Int, out::String; modes = (:primal, :tangent), backends =
             tag = join([p[1] === :safe ? "s$(p[2])" : "h$(p[2])" for p in sp], "")
             for mode in modes
                 expr = try bt_mode_expr(fn, mode; fuse = true) catch e
-                    println(io, join([name * "|" * tag, mode, true, "-", "-", "-", "-", first(sprint(showerror, e), 100), "gen_error", 0, 0], "\t")); continue end
+                    println(io, join([name * "|" * tag, mode, true, "-", "-", "-", "-", bt_message(e), "gen_error", 0, 0], "\t")); continue end
                 for be in backends
                     pl = try bt_plan(expr, be, :pinned) catch e
-                        println(io, join([name * "|" * tag, mode, true, be, "-", "-", "-", first(sprint(showerror, e), 100), "plan_error", 0, 0], "\t")); continue end
+                        println(io, join([name * "|" * tag, mode, true, be, "-", "-", "-", bt_message(e), "plan_error", 0, 0], "\t")); continue end
                     obs, allow = bt_observe(pl, [:i1], Symbol[])
                     println(io, join([name * "|" * tag, mode, true, be, "pinned", "i1", exp, join(sort([string(k, "=", c) for (k, c) in obs[:i1]]), ","), bt_verdict(exp, obs[:i1], be), length(pl.kernels), allow], "\t"))
                 end
@@ -75,7 +75,12 @@ function bw_run(count::Int, out::String; modes = (:primal, :tangent), backends =
     end
 end
 
-if abspath(PROGRAM_FILE) == @__FILE__
+if isempty(ARGS) && abspath(PROGRAM_FILE) == @__FILE__
+    # no argument: 200 nests, checked against battle_known_while.tsv
+    tsv = tempname()
+    bw_run(200, tsv)
+    exit(bt_check(tsv, joinpath(@__DIR__, "battle_known_while.tsv")) == 0 ? 0 : 1)
+elseif abspath(PROGRAM_FILE) == @__FILE__
     out = ARGS[1]; count = parse(Int, ARGS[2])
     bw_run(count, out)
     println("wrote ", out)

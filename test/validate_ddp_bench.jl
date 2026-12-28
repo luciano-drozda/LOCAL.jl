@@ -33,8 +33,8 @@ function bb_bank(kernel, ints, values, seed)
     return bank
 end
 
-# The benchmark kit keeps its kernels outside this tree; STADE_KIT_KERNELS names the directory (the variable validate_own_kit.jl reads).
-bb_default_kernel() = joinpath(get(ENV, "STADE_KIT_KERNELS", joinpath(@__DIR__, "..", "..", "kernels")), "nn", "mlp3.jl")
+# The kernels are those of the benchmark kit in this tree; STADE_KIT_KERNELS names another directory (the variable validate_own_kit.jl reads).
+bb_default_kernel() = joinpath(get(ENV, "STADE_KIT_KERNELS", joinpath(@__DIR__, "..", "benchmarks", "stade_vs_jax", "kernels")), "nn", "mlp3.jl")
 
 function bench_batch(path::String = bb_default_kernel(); nsamples::Int = 32, dims = (512, 1024, 1024, 256), rtol::Float64 = 1e-12, reps::Int = 3)
     comm = nothing; rank = 0; P = 1

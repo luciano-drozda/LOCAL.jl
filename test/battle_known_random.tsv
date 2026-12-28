@@ -1,0 +1,17 @@
+# Rows of the battle report that are not "ok" and are expected: the 200 nests of bt_random_run, four modes.
+# Columns: subject, mode, fuse, backend, config, loop, verdict. A new row, or a row here that no longer appears, fails.
+# gen_error: `keep_push_pop = false` cannot size a stack whose size depends on an outer loop index, so STADE refuses.
+rnd_133	adjoint	true	-	-	-	gen_error
+rnd_133	hvp	true	-	-	-	gen_error
+rnd_145	adjoint	true	-	-	-	gen_error
+rnd_145	hvp	true	-	-	-	gen_error
+rnd_191	adjoint	true	-	-	-	gen_error
+rnd_191	hvp	true	-	-	-	gen_error
+rnd_196	adjoint	true	-	-	-	gen_error
+rnd_196	hvp	true	-	-	-	gen_error
+rnd_36	adjoint	true	-	-	-	gen_error
+rnd_36	hvp	true	-	-	-	gen_error
+rnd_48	adjoint	true	-	-	-	gen_error
+rnd_48	hvp	true	-	-	-	gen_error
+rnd_53	adjoint	true	-	-	-	gen_error
+rnd_53	hvp	true	-	-	-	gen_error

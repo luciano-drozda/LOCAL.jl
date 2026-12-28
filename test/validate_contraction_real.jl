@@ -7,7 +7,7 @@
 get!(ENV, "OWN_FUSE", "1")   # the benchmark kernels are generated with fuse_ii_loops = true
 get!(ENV, "OWN_CONTRACT", "1")
 include(joinpath(@__DIR__, "validate_ownership.jl"))
-kd = joinpath(get(ENV, "STADE_KIT_KERNELS", "/home/claude/bench/pkg/kernels"), "nn")
+kd = joinpath(get(ENV, "STADE_KIT_KERNELS", joinpath(@__DIR__, "..", "benchmarks", "stade_vs_jax", "kernels")), "nn")
 res = validate_ownership(kd; only = ["transformer_block"])
 tw = sort(unique(n for n in Main.CUDA.LAUNCHED if occursin(r"_t\d*!$", n) || endswith(n, "_a!")))
 println("tiled kernels launched: ", tw)

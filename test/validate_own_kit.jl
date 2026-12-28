@@ -6,7 +6,7 @@
 # validate_ownership defines constants in Main, so one kernel per process.
 get!(ENV, "OWN_FUSE", "1")
 include(joinpath(@__DIR__, "validate_ownership.jl"))
-kroot = get(ENV, "STADE_KIT_KERNELS", "/home/claude/bench/pkg/kernels")
+kroot = get(ENV, "STADE_KIT_KERNELS", joinpath(@__DIR__, "..", "benchmarks", "stade_vs_jax", "kernels"))
 sub, name = split(get(ENV, "OWN_KERNEL", "solvers/euler2d_step"), "/")
 sz = get(ENV, "OWN_SIZE", "tiny")
 include(joinpath(get(ENV, "STADE_KIT_TOOLS", joinpath(dirname(kroot), "tools")), "inputs.jl"))

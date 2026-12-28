@@ -62,6 +62,21 @@ function bt_verdict(expected::Symbol, observed::Dict{Symbol,Int}, backend::Symbo
     end
 end
 
+# one line of a report row: an error message may hold tabs and newlines, which would break the table
+bt_message(e) = replace(first(sprint(showerror, e), 100), r"[\t\n\r]+" => " ")
+
+# The rows that are not "ok" must be exactly the ones listed in `known_file`: a new one is a regression, a listed one that is gone must leave the list.
+function bt_check(tsv::String, known_file::String)
+    rows = [split(l, '\t') for l in readlines(tsv)[2:end]]
+    seen = Set(join(vcat(r[1:6], r[9]), '\t') for r in rows if r[9] != "ok")
+    known = isfile(known_file) ? Set(l for l in readlines(known_file) if !isempty(l) && !startswith(l, "#")) : Set{String}()
+    for k in sort!(collect(setdiff(seen, known))); println("FAIL new ", k); end
+    for k in sort!(collect(setdiff(known, seen))); println("FAIL gone, remove it from ", basename(known_file), ": ", k); end
+    bad = length(symdiff(seen, known)) + isempty(rows)
+    println(bad == 0 ? "ok     " : "NOT OK ", length(rows), " rows, ", length(seen), " not ok, ", length(known), " listed, ", bad, " differences")
+    return bad
+end
+
 function bt_run_status(files; out::String, modes = (:primal, :tangent, :adjoint, :hvp), configs = (:pinned,))
     open(out, "w") do io
         println(io, join(["subject", "mode", "fuse", "backend", "config", "loop", "expected", "observed", "verdict", "kernels", "allow"], "\t"))
@@ -75,7 +90,7 @@ function bt_run_status(files; out::String, modes = (:primal, :tangent, :adjoint,
                     println(io, join([r.subject, r.mode, r.fuse, r.backend, r.config, r.loop, r.expected,
                                       join(sort([string(k, "=", v) for (k, v) in r.observed]), ","), bt_verdict(r.expected, r.observed, r.backend), r.kernels, r.allow], "\t"))
                 else
-                    println(io, join([r.subject, r.mode, get(r, :fuse, "-"), get(r, :backend, "-"), "-", "-", "-", r.msg, r.kind, 0, 0], "\t"))
+                    println(io, join([r.subject, r.mode, get(r, :fuse, "-"), get(r, :backend, "-"), "-", "-", "-", replace(r.msg, r"[\t\n\r]+" => " "), r.kind, 0, 0], "\t"))
                 end
             end
             flush(io)
@@ -83,8 +98,13 @@ function bt_run_status(files; out::String, modes = (:primal, :tangent, :adjoint,
     end
 end
 
-if abspath(PROGRAM_FILE) == @__FILE__
-    # usage: julia validate_battle_status.jl OUT PREFIXES [MODES] [CONFIGS] [MODULO RESIDUE]
+if isempty(ARGS) && abspath(PROGRAM_FILE) == @__FILE__
+    # no argument: every subject, checked against battle_known_status.tsv
+    tsv = tempname()
+    bt_run_status(bt_subject_files(["f", "ph"]); out = tsv)
+    exit(bt_check(tsv, joinpath(@__DIR__, "battle_known_status.tsv")) == 0 ? 0 : 1)
+elseif abspath(PROGRAM_FILE) == @__FILE__
+    # usage: julia validate_battle_status.jl [OUT PREFIXES [MODES] [CONFIGS] [MODULO RESIDUE]]
     out = ARGS[1]; prefixes = split(ARGS[2], ",")
     modes = length(ARGS) >= 3 ? Tuple(Symbol.(split(ARGS[3], ","))) : (:primal, :tangent, :adjoint, :hvp)
     configs = length(ARGS) >= 4 ? Tuple(Symbol.(split(ARGS[4], ","))) : (:pinned,)

@@ -25,10 +25,10 @@ function bt_random_run(count::Int, out::String; seed_name = "battle_random", mod
             prim = fn
             for mode in modes
                 expr = try bt_mode_expr(prim, mode; fuse = true) catch e
-                    println(io, join([name, mode, true, "-", "-", "-", "-", first(sprint(showerror, e), 100), "gen_error", 0, 0], "\t")); continue end
+                    println(io, join([name, mode, true, "-", "-", "-", "-", bt_message(e), "gen_error", 0, 0], "\t")); continue end
                 for be in backends
                     pl = try bt_plan(expr, be, :pinned) catch e
-                        println(io, join([name, mode, true, be, "-", "-", "-", first(sprint(showerror, e), 100), "plan_error", 0, 0], "\t")); continue end
+                        println(io, join([name, mode, true, be, "-", "-", "-", bt_message(e), "plan_error", 0, 0], "\t")); continue end
                     obs, allow = bt_observe(pl, collect(keys(classes)), Symbol[])
                     for v in sort(collect(keys(classes)))
                         println(io, join([name * "|" * sp.pattern * (sp.tri ? "t" : "") * (sp.fuse ? "f" : "") * (sp.wrapif ? "w" : "") * (sp.tmp ? "m" : "") * (sp.sibling ? "s" : "") * (sp.pre ? "p" : ""),
@@ -42,8 +42,13 @@ function bt_random_run(count::Int, out::String; seed_name = "battle_random", mod
     end
 end
 
-if abspath(PROGRAM_FILE) == @__FILE__
-    # usage: julia validate_battle_random.jl OUT COUNT [MODES] [OFFSET STRIDE]
+if isempty(ARGS) && abspath(PROGRAM_FILE) == @__FILE__
+    # no argument: 200 nests in the four modes, checked against battle_known_random.tsv
+    tsv = tempname()
+    bt_random_run(200, tsv; modes = (:primal, :tangent, :adjoint, :hvp))
+    exit(bt_check(tsv, joinpath(@__DIR__, "battle_known_random.tsv")) == 0 ? 0 : 1)
+elseif abspath(PROGRAM_FILE) == @__FILE__
+    # usage: julia validate_battle_random.jl [OUT COUNT [MODES] [OFFSET STRIDE]]
     out = ARGS[1]; count = parse(Int, ARGS[2])
     modes = length(ARGS) >= 3 ? Tuple(Symbol.(split(ARGS[3], ","))) : (:primal,)
     off = length(ARGS) >= 5 ? parse(Int, ARGS[4]) : 0; st = length(ARGS) >= 5 ? parse(Int, ARGS[5]) : 1
