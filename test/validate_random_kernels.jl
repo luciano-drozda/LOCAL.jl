@@ -2,34 +2,77 @@
 #
 # The random-kernel tester on fixed seeds (random_lib.jl, random_run.jl), and the proof that it can fail: planted errors in copies of STADE.jl.
 #   - campaign: the failures of the fixed seeds equal the rows of random_known.tsv. A new row fails, and so does a row that no longer appears.
-#     Every block shape appears in an accepted kernel, and every configuration has a kernel that passes.
+#     Every shape and modifier of rk_wanted() appears in an accepted kernel, and every configuration has a kernel that passes.
+#   - corpus: each kernel of random-corpus/ (a defect that the tester found) fails as its rows of random_known.tsv say.
 #   - runner: a process that dies gives `died` for its seed.
 #   - sabotage: each planted error makes the named check fail on some seed.
 isdefined(Main, :sab_read) || include(joinpath(@__DIR__, "sabotage_run.jl"))
 include(joinpath(@__DIR__, "random_run.jl"))
+isdefined(Main, :STADE) || include(joinpath(@__DIR__, "..", "src", "STADE.jl"))
+include(joinpath(@__DIR__, "random_lib.jl"))      # here to choose the fixed seeds; the checks run in child processes
 
 function rk_known(path = joinpath(@__DIR__, "random_known.tsv"))
     rows = [split(l, '\t') for l in eachline(path) if !isempty(l) && !startswith(l, "#")]
-    return [(parse(Int, r[1]), String(r[2]), String(r[3])) for r in rows]
+    return [(String(r[1]), String(r[2]), String(r[3])) for r in rows]      # (seed or name of a corpus kernel, configuration, oracle)
 end
 
-function validate_random_kernels(; seeds::Int = 100, phases = (:campaign, :runner, :sabotage))
+# (name, configuration, oracle) of every failure of the adopted kernels
+function rk_corpus(dir = joinpath(@__DIR__, "random-corpus"))
+    out = Tuple{String,String,String}[]
+    for f in sort(readdir(dir))
+        endswith(f, ".jl") || continue
+        ex = only(x for x in Meta.parseall(read(joinpath(dir, f), String)).args if x isa Expr && x.head === :function)
+        r = Base.invokelatest(rk_check, Base.remove_linenums!(ex), 1)
+        name = chopsuffix(f, ".jl")
+        r.status === :ok || push!(out, (String(name), "-", string(r.status)))
+        append!(out, [(String(name), x.config, x.oracle) for x in r.rows if x.result in (:wrong, :crash)])
+    end
+    return out
+end
+
+# the features of a seed whose kernel the tester accepts, else none. Only the primal runs, so this is cheap
+rk_accepted_features(seed) = (r = rk_seed(seed; configs = []); r.status === :ok ? r.features : Set{Symbol}())
+
+# the first `n` seeds, and for each feature that their accepted kernels lack the first later seed that has it
+function rk_fixed_seeds(n::Int)
+    seeds = collect(1:n)
+    have = union((rk_accepted_features(s) for s in seeds)...)
+    for f in rk_wanted()
+        (f in have || f === :fuse_changes) && continue       # :fuse_changes needs generated code, and about a quarter of the kernels have it
+        s = n + 1
+        while !(f in rk_accepted_features(s))
+            s += 1
+        end
+        push!(seeds, s); union!(have, rk_accepted_features(s))
+    end
+    return seeds
+end
+
+function validate_random_kernels(; n::Int = 60, phases = (:campaign, :corpus, :runner, :sabotage))
     bad = 0
     check(ok, msg) = (println(rpad(ok ? "ok" : "FAIL", 6), msg); ok || (bad += 1))
     if :campaign in phases
         println("-- campaign")
         out = mktempdir()
-        c = rk_campaign(1, seeds, out)
-        found = rk_failures(c); known = [k for k in rk_known() if k[1] <= seeds]
+        seeds = rk_fixed_seeds(n)
+        c = rk_campaign(seeds, out)
+        found = [(string(f[1]), f[2], f[3]) for f in rk_failures(c)]; known = [k for k in rk_known() if tryparse(Int, k[1]) in seeds]
         fresh = setdiff(found, known); gone = setdiff(known, found)
-        check(isempty(fresh), "no new failure in $seeds seeds" * (isempty(fresh) ? "" : ": $(first(fresh, 5))"))
+        check(isempty(fresh), "no new failure in $(length(seeds)) seeds" * (isempty(fresh) ? "" : ": $(first(fresh, 5))"))
         foreach(s -> println(read(joinpath(out, "fail_$s.jl"), String)), first([s for s in unique(first.(fresh)) if isfile(joinpath(out, "fail_$s.jl"))], 2))
         check(isempty(gone), "every known failure still appears" * (isempty(gone) ? "" : ": remove $(first(gone, 5)) from random_known.tsv"))
-        shapes = ["elem", "fused", "stencil", "reduce", "gather", "scatter_add", "scatter_perm", "write_after_use", "temps", "fuse_changes"]
-        absent = [s for s in shapes if get(c.features, s, 0) == 0]
-        check(isempty(absent), "every shape appears in an accepted kernel" * (isempty(absent) ? "" : ": not $(join(absent, ", "))"))
+        absent = [s for s in string.(rk_wanted()) if get(c.features, s, 0) == 0]
+        check(isempty(absent), "every feature appears in an accepted kernel" * (isempty(absent) ? "" : ": not $(join(absent, ", "))"))
         passed = Set(x.config for x in c.rows if x.result === :ok)
         check(length(passed) == 10, "each of the 10 configurations passes on some kernel ($(length(passed)) do)")
+    end
+    if :corpus in phases
+        println("-- corpus")
+        found = rk_corpus(); known = [k for k in rk_known() if tryparse(Int, k[1]) === nothing]
+        fresh = setdiff(found, known); gone = setdiff(known, found)
+        check(isempty(fresh), "no new failure in the adopted kernels" * (isempty(fresh) ? "" : ": $fresh"))
+        check(isempty(gone), "every known defect is still there ($(length(unique(first.(known)))) kernels)" *
+              (isempty(gone) ? "" : ": fixed? remove $gone from random_known.tsv"))
     end
     lib = joinpath(@__DIR__, "random_lib.jl")
     real = joinpath(rk_root(), "src", "STADE.jl")
@@ -38,7 +81,7 @@ function validate_random_kernels(; seeds::Int = 100, phases = (:campaign, :runne
         mktempdir() do tmp
             dies = joinpath(tmp, "STADE_dies.jl")
             write(dies, read(real, String) * "\nSTADE.eval(:(stade_tangent(e::Expr) = ccall(:raise, Cint, (Cint,), 9)))\n")
-            c = rk_campaign(1, 2, joinpath(tmp, "out"); src = dies)
+            c = rk_campaign([1, 2], joinpath(tmp, "out"); src = dies)
             check(c.died == [1, 2] && length(rk_failures(c)) == 2, "a process that dies gives `died` for its seed, and the next seed runs")
         end
     end
@@ -48,19 +91,24 @@ function validate_random_kernels(; seeds::Int = 100, phases = (:campaign, :runne
         tangent = [(:tangent, true, false)]
         fusion = [(:adjoint, true, false), (:adjoint, true, true)]
         second = [(:adjoint, true, false), (:hvp, true, false)]
-        # each case names the check that must see it
+        # each case names the check that must see it, and a seed that did when the case was written: it is tried first
         cases = [
             ("the derivative of sin has the wrong sign", "return [Expr(:call, :cos, args[1])]", "return [der_neg(Expr(:call, :cos, args[1]))]",
-             "tangent_fd", tangent),
-            ("a later write does not stop a forward fusion", "any(v -> v in later, read_floats) && return false", "false", "adjoint_fd", fusion),
+             "tangent_fd", tangent, 1),
+            ("a later write does not stop a forward fusion", "any(v -> v in later, read_floats) && return false", "false", "adjoint_fd", fusion, 1),
             ("a fused loop repeats its array writes at the backward position", "        agen_ii_recompute_stmts(stmt.body) :\n",
              "        agen_forward_body(stmt.body, kinds, active_map, local_value_needed, reassigned, stacks, exempt; ectx = local_ectx, lin_body = lin_stmt.body, unsafe = unsafe) :\n",
-             "state", fusion),
+             "state", fusion, 1),
             ("the second derivative drops the array elements", "return Expr(:ref, shadow_of[expr.args[1]], expr.args[2:end]...)", "return 0.0",
-             "hvp_fd", second),
+             "hvp_fd", second, 1),
+            # the two defects of v0.13.0 and v0.13.1, put back
+            ("two iterations may share an element of a fused loop", "function ii_iterations_independent(kernel_body, stmt, only = nothing)\n",
+             "function ii_iterations_independent(kernel_body, stmt, only = nothing)\n    return true\n", "adjoint_fd", fusion, 116),
+            ("an integer read before its block assigns it is not restored", "get(kinds, v, :none) == :scalar_int && push!(unsafe, v)", "nothing",
+             "adjoint_fd", [(:adjoint, true, false)], 7),
         ]
         mktempdir() do tmp
-            for (label, old, new, oracle, configs) in cases
+            for (label, old, new, oracle, configs, hint) in cases
                 n = length(findall(old, text))
                 if n != 1
                     check(false, "sabotage \"$label\": anchor found $n times")
@@ -72,7 +120,7 @@ function validate_random_kernels(; seeds::Int = 100, phases = (:campaign, :runne
                 script = """
                     include($(repr(path)))
                     include($(repr(lib)))
-                    for seed in 1:100
+                    for seed in vcat($hint, 1:300)
                         r = rk_seed(seed; configs = $(repr(configs)))
                         any(x -> x.result === :wrong && x.oracle == $(repr(oracle)), r.rows) || continue
                         println("FAIL  seed ", seed)

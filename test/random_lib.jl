@@ -7,7 +7,14 @@ using Random
 
 rk_pick(rng, v) = v[rand(rng, 1:length(v))]
 
-rk_shapes() = [:elem, :fused, :stencil, :reduce, :gather, :scatter_add, :scatter_perm]
+# level 1 of the plan: order-free loops. Levels 2 and 3: carried values, harder indices, integer state, branches, `while`
+rk_shapes() = [:elem, :fused, :stencil, :reduce, :gather, :scatter_add, :scatter_perm,
+               :recur, :affine, :divmod, :overlap,
+               :counter, :int_carried, :swap, :arg_assign, :branch, :while_loop, :int_write, :nest]
+
+# what a run must see in accepted kernels: the shapes and the modifiers
+rk_wanted() = vcat(rk_shapes(), [:temps, :write_after_use, :fuse_changes, :time, :live_temp, :local_sum, :reversed, :stride, :two_reach,
+                                    :if_wrap, :while_time, :outer_time, :scalar_across])
 
 # ---- generator ----
 
@@ -95,24 +102,24 @@ end
 
 rk_refs!(acc::Vector{Any}, e) = (e isa Expr && (e.head === :ref ? push!(acc, e) : foreach(a -> rk_refs!(acc, a), e.args)); acc)
 
-# local temporaries in the body of a loop, a value that the reverse sweep needs: `u = <element>; w = sin(u) * u`, then the value written uses both.
-# fuse_ii_loops acts on such locals only. The last statement of the body is the array assignment; of an accumulation only the addend changes
-function rk_add_temps!(rng, loop, k)
-    body = loop.args[2].args
-    assign = body[end]
-    lhs, rhs = assign.args
+# local temporaries before one array assignment of a loop, a value that the reverse sweep needs: `u = <element>; w = sin(u) * u`, then the value written
+# uses both. fuse_ii_loops acts on such locals only, so this is what lets it act on a loop. Of an accumulation only the addend changes
+function rk_add_temps!(rng, block, k)
+    places = [(list, i) for (list, i) in rk_assigns!(Any[], Expr(:block, block...)) if list[i].args[1].args[1] !== :idx]
+    isempty(places) && return false
+    list, i = rk_pick(rng, places)
+    lhs, rhs = list[i].args
     accumulate = rhs isa Expr && rhs.head === :call && rhs.args[1] === :+ && length(rhs.args) == 3 && rhs.args[2] == lhs
     addend = accumulate ? rhs.args[3] : rhs
-    refs = rk_refs!(Any[], addend)
-    isempty(refs) && return loop
-    r = rk_pick(rng, refs)
-    u = Symbol(:u, k); w = Symbol(:w, k)
+    refs = [r for r in rk_refs!(Any[], addend) if r.args[1] !== :idx]
+    isempty(refs) && return false
+    u = Symbol(:tu, k); w = Symbol(:tw, k)
     op = rk_pick(rng, [:sin, :cos, :tanh])
     new = :($addend * $w + $u)
-    insert!(body, length(body), :($u = $r))
-    insert!(body, length(body), :($w = $op($u) * $u))
-    body[end] = :($lhs = $(accumulate ? :($lhs + $new) : new))
-    return loop
+    list[i] = :($lhs = $(accumulate ? :($lhs + $new) : new))
+    insert!(list, i, :($w = $op($u) * $u))
+    insert!(list, i, :($u = $(rk_pick(rng, refs))))
+    return true
 end
 
 function rk_symbols!(acc::Set{Symbol}, e)
@@ -130,30 +137,222 @@ function rk_written!(acc::Set{Symbol}, e)
     return acc
 end
 
+# `for v = range` with the given body statements
+rk_for(v, range, body...) = Expr(:for, Expr(:(=), v, range), Expr(:block, body...))
+rk_if(cond, yes, no = nothing) = no === nothing ? Expr(:if, cond, Expr(:block, yes...)) : Expr(:if, cond, Expr(:block, yes...), Expr(:block, no...))
+rk_while(cond, body...) = Expr(:while, cond, Expr(:block, body...))
+
+# one block of level 2 or 3. `k` makes its local names unique. A local that lives across iterations is set before its loop, as Julia scoping asks
+function rk_block_hard(rng, kind::Symbol, k::Int, st, features)
+    sources = [:a, :b, :y, :z]
+    t = rk_pick(rng, [:y, :z, :a])
+    s1, s2 = shuffle(rng, filter(!=(t), sources))[1:2]
+    sum1 = vcat(st.reduced[] ? Any[:(s[1])] : Any[], st.scalars)
+    isempty(st.scalars) || rand(rng) < 0.5 || push!(features, :scalar_across)
+    u, v, w, p, q, r, o = (Symbol(x, k) for x in (:u, :v, :w, :p, :q, :r, :o))
+    rhs(reads, extra = Any[]; depth = 2) = rk_rhs(rng, reads, vcat(sum1, extra); depth = depth)
+    one(x) = :($x[i])
+    # an element read through `p` must be read, else STADE types the integer behind `p` as a float
+    through(reads) = (e = rhs(reads); rk_reads(e, reads[1]) ? e : :($e + $(reads[1])))
+    add(target, e) = :($target = $target + $e)
+    tag(f) = push!(features, f)
+    form(n) = rand(rng, 1:n)
+    if kind === :recur
+        f = form(5)
+        f == 1 && return Any[:($u = c), rk_for(:i, :(1:n), :($u = tanh($u * $(one(s1)) + $(one(s2)))), add(one(t), :($u * $(one(s1)))))]
+        f == 2 && return Any[rk_for(:i, :(2:n), :($t[i] = tanh($t[i - 1] * $(one(s1)) + $t[i])))]
+        f == 3 && return Any[rk_for(:i, :(2:n - 1), :($t[i] = $(rhs([:($t[i - 1]), :($t[i + 1]), one(s1)]))))]
+        if f == 4
+            tag(:live_temp)
+            return Any[:($u = $s1[1]), rk_for(:i, :(1:n), :($t[i] = $(rhs([one(s1)], Any[u]))), :($u = sin($(one(s2)) * $u + $(one(s1)))))]
+        end
+        tag(:local_sum)
+        return Any[:($w = 0.0), rk_for(:i, :(1:n), :($w = $w + $(rhs([one(s1), one(s2)])))), rk_for(:i, :(1:n), add(one(t), :(sin($w) * $(one(s1)))))]
+    elseif kind === :affine
+        f = form(6)
+        f == 1 && return Any[rk_for(:i, :(1:n - 1), :($t[i] = $(rhs([:($s1[i + 1]), one(s1), one(t)]))))]
+        f == 2 && return Any[rk_for(:i, :(1:n - 1), :($t[i + 1] = $(rhs([one(s1), one(t)]))))]
+        f == 3 && return Any[rk_for(:i, :(1:div(n, 2)), :($t[2 * i] = $(rhs([:($t[2 * i - 1]), :($s1[2 * i])]))))]
+        if f == 4
+            tag(:stride)
+            return Any[rk_for(:i, :(1:2:n), :($t[i] = $(rhs([one(s1), one(t)]))))]
+        end
+        tag(:reversed)
+        if f == 5
+            src = rand(rng) < 0.5 ? t : s1
+            return Any[rk_for(:i, :(1:n), :($t[n + 1 - i] = $(rhs([one(src), one(s2)]))))]
+        end
+        return Any[rk_for(:i, :(n - 1:-1:1), :($t[i] = tanh($t[i + 1] * $(one(s1)) + $(one(t)))))]
+    elseif kind === :divmod
+        f = form(5)
+        half = :(div(i - 1, 2) + 1); next = :(mod(i, n) + 1); twice = :(mod(2 * i, n) + 1)
+        f == 2 && return Any[rk_for(:i, :(1:n), :($p = $next), :($t[i] = $(through([:($s1[$p]), one(s1), one(s2)]))))]
+        f == 3 && return Any[rk_for(:i, :(1:n), :($p = $next), add(:($t[$p]), rhs([one(s1), one(s2)])))]
+        tag(:two_reach)
+        f == 1 && return Any[rk_for(:i, :(1:n), :($p = $half), add(:($t[$p]), rhs([one(s1), :($s2[$p])])))]
+        f == 4 && return Any[rk_for(:i, :(1:n), :($p = $twice), :($t[$p] = $(rhs([one(s1), one(s2)]))))]
+        return Any[rk_for(:i, :(1:n), :($p = $half), :($t[$p] = $(rhs([one(s1), :($s2[$p])]))))]
+    elseif kind === :overlap
+        tag(:two_reach)
+        f = form(4)
+        # one element written by every pass: the last pass wins
+        f == 1 && return Any[rk_for(:i, :(1:n), :($t[1] = $(rhs([one(s1), one(s2)]))))]
+        # each pass writes its element and the next one
+        f == 2 && return Any[rk_for(:i, :(1:n - 1), :($t[i] = $(rhs([one(s1), one(s2)]))), :($t[i + 1] = $(rhs([one(s2)]))))]
+        flat = rand(rng) < 0.5 ? :(i + j - 1) : :((i - 1) * 2 + j)
+        body = Any[:(i = div(k - 1, m) + 1), :(j = mod(k - 1, m) + 1), :($p = $flat)]
+        push!(body, rand(rng) < 0.5 ? add(:($t[$p]), rhs([:($s1[k]), :($s2[i])])) : :($t[$p] = $(rhs([:($s1[k]), :($s2[j])]))))
+        return Any[rk_for(:k, :(1:n * m), body...)]
+    elseif kind === :counter
+        step = rand(rng, 1:2)
+        bump = :($o = $o + $step)
+        rand(rng) < 0.7 && (bump = rk_if(:($(one(s2)) > c), Any[bump]); tag(:branch))
+        stmts = Any[:($o = 0), rk_for(:i, :(1:n), bump, :($p = mod($o, n) + 1), add(:($t[$p]), rhs([one(s1), :($s2[$p])])))]
+        rand(rng) < 0.5 && push!(stmts, add(:(s[1]), :($o * $t[1])))
+        return stmts
+    elseif kind === :int_carried
+        if rand(rng) < 0.5
+            return Any[:($p = 1), rk_for(:i, :(1:n), add(:($t[$p]), rhs([one(s1), :($s2[$p])])), :($p = mod($p + i, n) + 1))]
+        end
+        # the integer is read, then assigned: its value is that of the iteration before
+        return Any[:($o = 0), rk_for(:i, :(1:n), :($p = $o + 1), :($o = mod($(rand(rng, 1:3)) * i, n)), :($t[$p] = $(rhs([:($t[$p]), one(s1)]))))]
+    elseif kind === :swap
+        f = form(3)
+        f == 1 && return Any[:($p = 1), :($q = n),
+                             rk_for(:i, :(1:n), add(:($t[$p]), rhs([:($s1[$q]), one(s2)])), :($o = $p), :($p = $q), :($q = $o))]
+        f == 2 && return Any[:($u = $s1[1]), :($v = $s2[1]),
+                             rk_for(:i, :(1:n), :($t[i] = $u * $(one(s1)) + $v), :($w = $u), :($u = sin($v * $(one(s2)))), :($v = $w))]
+        return Any[rk_for(:i, :(1:n), :($w = $(one(t))), :($t[i] = $(one(s1)) * c), :($s1[i] = $w))]
+    elseif kind === :arg_assign
+        tag(:arg_assign)
+        f = form(3)
+        f == 1 && return Any[rk_for(:i, :(1:n), :($t[i] = $(rhs([one(s1)], Any[:c]))), :(c = tanh(c + $(one(s1)))))]
+        f == 2 && return Any[:(c = sin(c * $s1[1])), rk_for(:i, :(1:n), add(one(t), rhs([one(s1), one(s2)], Any[:c])))]
+        return Any[rk_for(:i, :(1:n), add(:($t[k0]), rhs([one(s1), :($s2[k0])])), :(k0 = mod(k0 + $(rand(rng, 0:1)), n) + 1))]
+    elseif kind === :branch
+        f = form(5)
+        cond = rk_pick(rng, Any[:($(one(s1)) > c), :($(one(s1)) * $(one(s2)) > 0.1), :($(one(t)) > c)])
+        f == 1 && return Any[rk_for(:i, :(1:n), rk_if(cond, Any[:($t[i] = $(rhs([one(s1), one(t)])))], Any[:($t[i] = $(rhs([one(s2)])))]))]
+        f == 2 && return Any[rk_for(:i, :(1:n), rk_if(cond, Any[add(one(t), rhs([one(s1), one(s2)]))]))]
+        f == 3 && return Any[rk_for(:i, :(1:n), :($u = $(one(s1))), rk_if(:($u > c), Any[:($u = sin($u) * $u)]), :($t[i] = $u * $(one(s2))))]
+        f == 4 && return Any[rk_if(:(c > 0.0), Any[rk_for(:i, :(1:n), :($t[i] = $(rhs([one(s1), one(t)]))))],
+                                   Any[rk_for(:i, :(1:n), add(one(t), rhs([one(s2)])))])]
+        return Any[rk_for(:i, :(1:n), :($p = idx[i]), rk_if(:($p > 1), Any[add(one(t), through([:($s1[$p]), one(s2)]))]))]
+    elseif kind === :while_loop
+        f = form(4)
+        f == 1 && return Any[:($o = div(n, 1)), :($q = 1), rk_while(:($q <= $o), add(:($t[$q]), rhs([:($s1[$q]), :($s2[$q])])), :($q = $q + 1))]
+        # the trip count of these depends on the values
+        f == 2 && return Any[:($o = div(n, 1)), :($u = abs($s1[1]) + 1.5), :($q = 0),
+                             rk_while(:($u > 1.0 && $q < $o), :($q = $q + 1), :($u = $u * (0.6 + 0.3 * tanh($s2[$q]))), add(:($t[$q]), :($u * $s1[$q])))]
+        f == 3 && return Any[rk_for(:i, :(1:n), :($r = $(one(s1)) * $(one(s1)) + 0.7), rk_while(:($r > 0.5), :($r = 0.6 * $r)),
+                                    :($t[i] = $r * $(one(s2))))]
+        return Any[:($o = div(n, 1)), :($u = c), :($q = 1), rk_while(:($q <= $o), :($u = sin($u + $s1[$q])), :($q = $q + 1)), add(:($t[1]), :($u * $s2[1]))]
+    elseif kind === :nest
+        # a loop in a loop that is not flattened
+        f = form(5)
+        inner(range, body...) = rk_for(:j, range, body...)
+        f == 1 && return Any[rk_for(:i, :(1:n), :($w = 0.0), inner(:(1:n), :($w = $w + $(rhs([:($s1[j]), one(s2)])))), :($t[i] = sin($w)))]
+        f == 2 && return Any[rk_for(:i, :(1:n), inner(:(1:i), add(one(t), rhs([:($s1[j]), one(s2)]))))]
+        f == 3 && return Any[rk_for(:i, :(1:n), :($u = $(one(s1))), inner(:(1:m), :($u = tanh($u * $(one(s2)) + c))), add(one(t), :($u * $(one(s1)))))]
+        # the inner bound is read from an integer array, which the loop may rewrite
+        if f == 4
+            body = Any[:($p = idx[i]), :($w = 0.0), inner(:(1:$p), :($w = $w + $(rhs([:($s1[j]), one(s2)])))), add(one(t), :($w * $w))]
+            rand(rng) < 0.5 && push!(body, :(idx[i] = mod(idx[i], n) + 1))
+            return Any[rk_for(:i, :(1:n), body...)]
+        end
+        return Any[rk_for(:i, :(1:n), inner(:(1:n), add(:($t[j]), rhs([:($s1[i]), :($s2[j])]))))]
+    else # :int_write
+        # an integer array that is read and then rewritten
+        new = rk_pick(rng, Any[:(mod(idx[i], n) + 1), :(mod(idx[i] + i, n) + 1), :(n + 1 - idx[i])])
+        write = :(idx[i] = $new)
+        rand(rng) < 0.4 && (write = rk_if(:($(one(s2)) > c), Any[write]); tag(:branch))
+        return Any[rk_for(:i, :(1:n), :($p = idx[i]), add(one(t), through([:($s1[$p]), one(s2)])), write)]
+    end
+end
+
+# ---- modifiers: they change a block that is already written, so that features meet ----
+
+# every `for` of a statement, inner ones included
+rk_fors!(acc::Vector{Expr}, e) = (e isa Expr && (e.head === :for && push!(acc, e); foreach(a -> rk_fors!(acc, a), e.args)); acc)
+
+# the places (statement list, position) of the array assignments inside loops
+function rk_assigns!(acc, e, inside = false)
+    e isa Expr || return acc
+    for (i, a) in enumerate(e.args)
+        inside && e.head === :block && a isa Expr && a.head === :(=) && a.args[1] isa Expr && a.args[1].head === :ref && push!(acc, (e.args, i))
+        rk_assigns!(acc, a, inside || e.head === :for)
+    end
+    return acc
+end
+
+# one array assignment of a loop goes under a condition on the data
+function rk_if_wrap!(rng, block)
+    places = rk_assigns!(Any[], Expr(:block, block...))
+    isempty(places) && return false
+    list, i = rk_pick(rng, places)
+    x = rk_pick(rng, [:a, :b, :y, :z])
+    list[i] = rk_if(:($x[1] > $(rk_pick(rng, Any[:c, 0.0]))), Any[list[i]])
+    return true
+end
+
+# one loop runs in the other order: another program, and a valid one
+function rk_reverse!(rng, block)
+    loops = [f for f in rk_fors!(Expr[], Expr(:block, block...)) if (r = f.args[1].args[2]; length(r.args) == 3)]
+    isempty(loops) && return false
+    loop = rk_pick(rng, loops)
+    lo, hi = loop.args[1].args[2].args[2:3]
+    loop.args[1].args[2] = :($hi:-1:$lo)
+    return true
+end
+
+# a time loop around statements, counted or `while`. `k` makes its names unique
+function rk_time(rng, k, stmts, features)
+    tk = Symbol(:tk, k); tn = Symbol(:tn, k)
+    push!(features, :time)
+    rand(rng) < 0.75 && return Any[rk_for(tk, :(1:nt), stmts...)]
+    push!(features, :while_time)
+    return Any[:($tn = div(nt, 1)), :($tk = 1), rk_while(:($tk <= $tn), stmts..., :($tk = $tk + 1))]
+end
+
 # the kernel of one seed: (expr, shapes of its blocks, features)
 function rk_kernel(seed::Int)
     rng = Random.Xoshiro(seed)
     shapes = Symbol[rk_pick(rng, rk_shapes()) for _ in 1:rand(rng, 1:3)]
-    st = (reduced = Ref(false),)
+    st = (reduced = Ref(false), scalars = Any[])
     stmts = Any[]; features = Set{Symbol}(shapes); seen = Set{Symbol}()
     for (k, kind) in enumerate(shapes)
-        block = rk_block(rng, kind, k, st)
-        # the last statement of a block is its loop (a stencil has its two boundary statements before it)
-        if rand(rng) < 0.4 && !any(s -> s isa Expr && s.head === :(=) && s.args[1] === Symbol(:u, k), block[end].args[2].args)
-            rk_add_temps!(rng, block[end], k)
-            push!(features, :temps)
+        level1 = findfirst(==(kind), rk_shapes()) <= 7
+        block = level1 ? rk_block(rng, kind, k, st) : rk_block_hard(rng, kind, k, st, features)
+        rand(rng) < 0.4 && rk_add_temps!(rng, block, k) && push!(features, :temps)
+        kind === :branch && push!(features, :branch)
+        rand(rng) < 0.12 && rk_if_wrap!(rng, block) && push!(features, :if_wrap)
+        rand(rng) < 0.12 && rk_reverse!(rng, block) && push!(features, :reversed)
+        # a time loop around the block; nt = 0 makes it run no pass
+        if rand(rng) < 0.2
+            block = rk_time(rng, k, block, features)
+        else
+            # a float that this block leaves at function scope: later blocks may read it
+            for x in block
+                x isa Expr && x.head === :(=) && x.args[1] in (Symbol(:u, k), Symbol(:w, k)) && push!(st.scalars, x.args[1])
+            end
         end
         written = Set{Symbol}(); foreach(s -> rk_written!(written, s), block)
         isempty(intersect(written, seen)) || push!(features, :write_after_use)
         foreach(s -> rk_symbols!(seen, s), block)
         append!(stmts, block)
     end
-    args = Symbol[a for a in (:a, :b, :y, :z, :s, :idx, :perm, :c, :n, :m) if a in seen]
+    # all blocks in one time loop: a block then reads what a later block wrote in the pass before
+    if length(shapes) > 1 && rand(rng) < 0.12
+        stmts = rk_time(rng, 0, stmts, features)
+        push!(features, :outer_time)
+    end
+    used = Set{Symbol}(); foreach(x -> rk_symbols!(used, x), stmts)
+    args = Symbol[a for a in (:a, :b, :y, :z, :s, :idx, :perm, :c, :n, :m, :nt, :k0) if a in used]
     expr = Expr(:function, Expr(:call, :rk, args...), Expr(:block, stmts..., :(return nothing)))
     return (expr = Base.remove_linenums!(expr), shapes = shapes, features = features)
 end
 
-rk_kind(a::Symbol) = a in (:n, :m) ? :scalar_int : a in (:idx, :perm) ? :array_int : a === :c ? :scalar_float : :array_float
+rk_kind(a::Symbol) = a in (:n, :m, :nt, :k0) ? :scalar_int : a in (:idx, :perm) ? :array_int : a === :c ? :scalar_float : :array_float
 
 # the inputs of one seed. n = 2 empties the interior loop of a stencil
 function rk_inputs(seed::Int, args)
@@ -164,6 +363,8 @@ function rk_inputs(seed::Int, args)
     for a in args
         a === :n && (ints[a] = n)
         a === :m && (ints[a] = m)
+        a === :nt && (ints[a] = rand(rng, 0:3))
+        a === :k0 && (ints[a] = rand(rng, 1:n))
         a in (:a, :b, :y, :z) && (values[a] = 2 .* rand(rng, len) .- 1)
         a === :s && (values[a] = 2 .* rand(rng, 1) .- 1)
         a === :c && (values[a] = 2 * rand(rng) - 1)
@@ -203,7 +404,8 @@ function rk_trace(e)
     e isa Expr || return e
     if e.head === :(=) && e.args[1] isa Expr && e.args[1].head === :ref
         name, index = e.args[1].args
-        return Expr(:block, e, :(push!(__h[$(QuoteNode(name))][$index], $name[$index])))
+        # an integer array has no history
+        return Expr(:block, e, :(haskey(__h, $(QuoteNode(name))) && push!(__h[$(QuoteNode(name))][$index], $name[$index])))
     end
     return Expr(e.head, map(rk_trace, e.args)...)
 end
@@ -224,21 +426,23 @@ function rk_reference(seed::Int, kernel, expr, ints, values, mod)
     F = x -> STADE.val_call_primal_observed(obs, kernel, ints, STADE.val_unflatten(kernel, ints, values, x))
     y0 = try F(x0) catch e; return (:invalid, rk_first_line(e)) end
     y0 == x0 && return (:no_signal, "")
-    all(v -> isfinite(v) && abs(v) < 1e4, y0) || return (:large, "")
+    all(v -> isfinite(v) && abs(v) < 1e3, y0) || return (:large, "")
     rng = Random.Xoshiro(seed + 15485863)
     h = 1e-6
     # smooth means that the forward and the backward difference agree
-    for _ in 1:3
-        d = randn(rng, length(x0))
+    w = randn(rng, length(x0)); v = randn(rng, length(x0))
+    for d in (v, randn(rng, length(x0)), randn(rng, length(x0)))
         forward = (F(x0 .+ h .* d) .- y0) ./ h
         backward = (y0 .- F(x0 .- h .* d)) ./ h
         maximum(abs.(forward .- backward)) <= 1e-3 * (1 + maximum(abs.(forward))) || return (:nonsmooth, "")
     end
-    w = randn(rng, length(x0)); v = randn(rng, length(x0))
     gradient = similar(x0)
     for i in eachindex(x0)
         xp = copy(x0); xp[i] += h; xm = copy(x0); xm[i] -= h
-        gradient[i] = rk_dot(w, F(xp) .- F(xm)) / (2h)
+        yp = F(xp); ym = F(xm)
+        forward = (yp .- y0) ./ h; backward = (y0 .- ym) ./ h
+        maximum(abs.(forward .- backward)) <= 1e-3 * (1 + maximum(abs.(forward))) || return (:nonsmooth, "")
+        gradient[i] = rk_dot(w, yp .- ym) / (2h)
     end
     jv = (F(x0 .+ h .* v) .- F(x0 .- h .* v)) ./ (2h)
     return (:ok, (x0 = x0, y0 = y0, w = w, v = v, gradient = gradient, jv = jv, h = h, history = rk_history(expr, ints, values, mod)))
@@ -354,6 +558,12 @@ end
 # all configurations of one seed: (status, rows, expr, features, detail). status is :ok when the kernel was checked, else why it was not
 function rk_seed(seed::Int; configs = rk_configs())
     k = rk_kernel(seed)
+    return rk_check(k.expr, seed; configs = configs, features = k.features)
+end
+
+# the same for one kernel. `seed` draws its inputs; its arguments must have the names of the generator
+function rk_check(expr::Expr, seed::Int; configs = rk_configs(), features = Set{Symbol}())
+    k = (expr = expr, features = features)
     none(status, detail) = (status = status, rows = NamedTuple[], expr = k.expr, features = k.features, detail = detail)
     mod = Module(:RandomKernel)
     kernel = try STADE.parse_kernel(k.expr) catch e; return none(:parse, rk_first_line(e)) end
@@ -370,8 +580,8 @@ function rk_seed(seed::Int; configs = rk_configs())
             rk_generate(cfg, k.expr)
         catch e
             line = rk_first_line(e); whole = sprint(showerror, e)
-            refused = !kpp && any(p -> occursin(p, whole), rk_refusals())
-            push!(rows, rk_row(cfg, refused ? :refused : :crash, "generate", line))
+            reason = kpp ? nothing : findfirst(p -> occursin(p, whole), rk_refusals())
+            push!(rows, rk_row(cfg, reason === nothing ? :crash : :refused, reason === nothing ? "generate" : rk_refusals()[reason], line))
             continue
         end
         try
@@ -382,8 +592,9 @@ function rk_seed(seed::Int; configs = rk_configs())
                 result, oracle, detail = rk_check_adjoint(out, kernel, ref, ints, values, mod, jv)
             elseif mode === :hvp
                 # without an adjoint of the same flags there is no reference
-                haskey(adjoints, (kpp, fuse)) || (push!(rows, rk_row(cfg, :no_reference)); continue)
-                result, oracle, detail = rk_check_hvp(out, adjoints[(kpp, fuse)], kernel, ref, ints, values, mod)
+                reference = get(adjoints, (kpp, fuse), get(adjoints, (true, fuse), nothing))
+                reference === nothing && (push!(rows, rk_row(cfg, :no_reference)); continue)
+                result, oracle, detail = rk_check_hvp(out, reference, kernel, ref, ints, values, mod)
             else
                 result, oracle, detail = rk_check_split(out, kernel, ref, ints, values, mod)
             end

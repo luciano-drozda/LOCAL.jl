@@ -1,6 +1,6 @@
 # Implementation plan: random-kernel tester for STADE
 
-Status: steps 1 and 2 are done (v0.15.0). Steps 3 to 7 are not started.
+Status: steps 1 to 3 are done (v0.16.0). Steps 4 to 7 are not started.
 
 ## 1. Goal
 
@@ -124,6 +124,29 @@ A long run uses new seeds on `rome`. The number of parallel processes must fit t
 - Each of four planted errors makes its oracle fail: `tangent_fd`, `adjoint_fd`, `state` and `hvp_fd`.
 - The tester found no defect in STADE so far.
 
+### Results of step 3
+
+- The generator adds the shapes of levels 2 and 3, and loop nests that are not flattened.
+- Modifiers change a block after it is written: a condition around one assignment, a loop in the other order, temporaries before an assignment, and a time loop (counted or `while`). A time loop can hold all blocks.
+- STADE refuses `keep_push_pop = false` and the split adjoint for a `while` loop. It also refuses them for most integer state. Those kernels are checked with `keep_push_pop = true` only.
+- The first version of the shapes passed, but it did not catch the fusion defect of v0.13.0. Three shapes were missing: temporaries in loops with dependent iterations, a write to one fixed element in each pass, and a write to `t[i]` and `t[i + 1]`.
+- Now the tester catches the defects of v0.13.0 and v0.13.1 when each one is put back in a copy of STADE. Step 5 still has to run the old versions.
+
+### Defects found in step 3
+
+One run of 16000 seeds on `rome` kept 14971 kernels. It found two crashes. The reduction of one crash gave a third defect. STADE is not changed yet.
+
+| Kernel in `test/random-corpus/` | Result | Configurations |
+|---|---|---|
+| `accumulation_reads_its_target` | Wrong gradient with no error | All adjoint, split and HVP, with default flags too |
+| `sizing_replays_half_a_local` | `UndefVarError` in `initstacks_*` | `keep_push_pop = false` |
+| `loop_variable_is_also_a_scalar` | `BoundsError` in the adjoint | `keep_push_pop = false` |
+
+- The wrong gradient is present in v0.10.0 and in v0.12.0. No kernel of `val-corpus/` or `benchmarks/` has this shape with an index that can be equal to the target.
+- The HVP check cannot see it, because its reference is the adjoint. A comparison with the primal showed that the HVP is wrong.
+- The generator does not write this shape yet: its accumulations never read their own target array. Add the shape in the change that fixes the defect.
+- A related point, not counted as a defect: `keep_push_pop = false` refuses some kernels whose stack sizes do not depend on the named scalar.
+
 ## 11. Acceptance test
 
 A tester that never fails proves nothing. The repository history gives four real defects. The tester runs against each old `src/STADE.jl` through the variable `STADE_SRC`.
@@ -159,5 +182,5 @@ If the tester misses a defect, the grammar or an oracle is too weak. Correct it 
 Each decision has a default. Work can start with the defaults.
 
 1. **GPU scope.** Default: the ownership check on the CPU shim, and no V100 run.
-2. **Suite cost.** Default: the fixed seeds stay below 10 minutes on one core. Step 1 gives the number of seeds that this allows.
+2. **Suite cost.** Default: the fixed seeds stay below 10 minutes on one core. After step 3 the whole test takes 12 to 13 minutes. The planted errors take more than half of that time.
 3. **Found defects.** Default: the tester records each defect in `random_known.tsv`, and I report it before I fix it.

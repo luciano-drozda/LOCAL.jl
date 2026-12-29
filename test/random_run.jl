@@ -7,8 +7,8 @@
 rk_root() = dirname(@__DIR__)
 
 # runs in the child: one line before each seed and one after it, so the parent knows which seed a dead process was on
-function rk_child(first_seed::Int, last_seed::Int, outdir::String)
-    for seed in first_seed:last_seed
+function rk_child(seeds::Vector{Int}, outdir::String)
+    for seed in seeds
         println("RK\tstart\t", seed); flush(stdout)
         r = Base.invokelatest(rk_seed, seed)
         for x in r.rows
@@ -22,17 +22,19 @@ function rk_child(first_seed::Int, last_seed::Int, outdir::String)
     end
 end
 
-# (rows, statuses, features of the accepted kernels, died seeds). `src` is the STADE.jl under test
-function rk_campaign(first_seed::Int, last_seed::Int, outdir::String; src::String = joinpath(rk_root(), "src", "STADE.jl"), batch::Int = 50, verbose::Bool = false)
+# (rows, statuses, features of the accepted kernels, of them those with a refused configuration, died seeds). `src` is the STADE.jl under test
+function rk_campaign(seeds::Vector{Int}, outdir::String; src::String = joinpath(rk_root(), "src", "STADE.jl"), batch::Int = 50, verbose::Bool = false)
     mkpath(outdir)
     rows = NamedTuple[]; statuses = Dict{Int,String}(); features = Dict{String,Int}(); died = Int[]
-    next = first_seed
-    while next <= last_seed
-        hi = min(next + batch - 1, last_seed)
-        script = "include($(repr(src))); include($(repr(joinpath(@__DIR__, "random_lib.jl")))); include($(repr(@__FILE__))); rk_child($next, $hi, $(repr(outdir)))"
+    refusing = Set{Int}(); refused_features = Dict{String,Int}()
+    at = 1      # position in `seeds`
+    while at <= length(seeds)
+        group = seeds[at:min(at + batch - 1, length(seeds))]
+        next = group[1]
+        script = "include($(repr(src))); include($(repr(joinpath(@__DIR__, "random_lib.jl")))); include($(repr(@__FILE__))); rk_child($group, $(repr(outdir)))"
         errors = joinpath(outdir, "stderr_$next.txt")
         proc = open(pipeline(`$(Base.julia_cmd()) --startup-file=no -e $script`; stderr = errors))
-        running = nothing; last_done = next - 1
+        running = nothing; last_done = nothing
         for line in eachline(proc)
             p = split(line, '\t')
             (length(p) >= 2 && p[1] == "RK") || continue
@@ -40,8 +42,13 @@ function rk_campaign(first_seed::Int, last_seed::Int, outdir::String; src::Strin
                 running = parse(Int, p[3])
             elseif p[2] == "row"
                 push!(rows, (seed = parse(Int, p[3]), config = String(p[4]), result = Symbol(p[5]), oracle = String(p[6])))
+                p[5] == "refused" && push!(refusing, parse(Int, p[3]))
             elseif p[2] == "features"
-                p[4] == "ok" && foreach(f -> features[String(f)] = get(features, String(f), 0) + 1, split(p[3], ','))
+                p[4] == "ok" || continue
+                for f in split(p[3], ',')
+                    features[String(f)] = get(features, String(f), 0) + 1
+                    running in refusing && (refused_features[String(f)] = get(refused_features, String(f), 0) + 1)
+                end
             else
                 last_done = parse(Int, p[3]); running = nothing
                 statuses[last_done] = String(p[4])
@@ -51,16 +58,18 @@ function rk_campaign(first_seed::Int, last_seed::Int, outdir::String; src::Strin
         wait(proc)
         if success(proc)
             rm(errors; force = true)
-            next = hi + 1
+            at += length(group)
         else
             # a child that dies before its first seed cannot load: nothing was tested, so stop
-            running === nothing && last_done < next && error("rk_campaign: the child process does not start:\n" * first(read(errors, String), 2000))
-            bad = running === nothing ? last_done + 1 : running
-            push!(died, bad); statuses[bad] = "died"
-            next = bad + 1
+            running === nothing && last_done === nothing && error("rk_campaign: the child process does not start:\n" * first(read(errors, String), 2000))
+            # a process that dies between two seeds takes the next one with it
+            i = running === nothing ? findfirst(==(last_done), group) + 1 : findfirst(==(running), group)
+            i = min(i, length(group))
+            push!(died, group[i]); statuses[group[i]] = "died"
+            at += i
         end
     end
-    return (rows = rows, statuses = statuses, features = features, died = died)
+    return (rows = rows, statuses = statuses, features = features, refused_features = refused_features, died = died)
 end
 
 # (seed, config, oracle) of every failure
@@ -75,6 +84,8 @@ function rk_summary(c)
     println("kernels by status: ", join(["$k $v" for (k, v) in count_of(values(c.statuses))], ", "))
     println("results: ", join(["$k $v" for (k, v) in count_of((x.config, x.result) for x in c.rows)], ", "))
     println("accepted kernels with each feature: ", join(["$k $v" for (k, v) in sort(collect(c.features))], ", "))
+    println("of them with a refused configuration: ", join(["$k $v" for (k, v) in sort(collect(c.refused_features))], ", "))
+    println("refusals by reason: ", join(["$k $v" for (k, v) in count_of(x.oracle for x in c.rows if x.result === :refused)], ", "))
     fails = rk_failures(c)
     for f in fails
         println("NOT OK seed ", f[1], "  ", f[2], "  ", f[3])
@@ -86,6 +97,6 @@ end
 if abspath(PROGRAM_FILE) == @__FILE__
     a = parse(Int, ARGS[1]); b = parse(Int, ARGS[2])
     out = length(ARGS) >= 3 ? abspath(ARGS[3]) : joinpath(@__DIR__, "random-failures")
-    c = rk_campaign(a, b, out; src = get(ENV, "STADE_SRC", joinpath(rk_root(), "src", "STADE.jl")))
+    c = rk_campaign(collect(a:b), out; src = get(ENV, "STADE_SRC", joinpath(rk_root(), "src", "STADE.jl")))
     exit(rk_summary(c) == 0 ? 0 : 1)
 end
