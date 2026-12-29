@@ -1,0 +1,1 @@
+# Known failures of the fixed seeds of validate_random_kernels.jl: seed<TAB>configuration<TAB>oracle. A new row fails the test, and so does a row that no longer appears.

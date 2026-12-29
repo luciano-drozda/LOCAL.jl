@@ -3163,6 +3163,8 @@ julia validate_battle_random.jl          # 200 random nests, four modes, against
 julia validate_battle_while.jl           # 200 random while bodies, against battle_known_while.tsv if it exists (v0.14.1)
 julia validate_corpus_gpu.jl             # live device parity -- needs a real GPU
 julia validate_exit_codes.jl             # every validator sets the exit code from its checks, seconds (v0.14.3)
+julia validate_random_kernels.jl         # random kernels on fixed seeds, and planted errors, about 10 minutes (v0.15.0)
+julia random_run.jl 1 500 OUTDIR         # random kernels on the seeds that you choose
 ```
 
 `validate_zerotrip.jl` deletes the `.yaml` baselines it wrote. It draws every
@@ -3351,6 +3353,8 @@ This work also found a defect of the GPU stage: a loop that writes one element f
 **v0.14.2: two tests fail when a check fails.** `validate_while.jl` and `validate_ii_coverage.jl` printed `NOT OK` and exited with code 0. Both now exit with code 1. `validate_while.jl` expected `cgen_device_body` to refuse a `while`. v0.5.8 removed that refusal on purpose. The test now checks that a `while` outside every split loop stays on the host, in CUDA and in JACC. `validate_ii_coverage.jl` had no baseline for `fm_loss` (7), `framed_jacobi2d` (0) and `framed_jacobi3d` (0). Other validators can still exit with code 0 after a failed check, so read their last line.
 
 **v0.14.3: every test sets its exit code.** 21 more validators printed a failed check and exited with code 0, among them `validate_corpus.jl`, `validate_corpus_flags.jl` and `validate_zerotrip.jl`. Each one now exits with code 1. `validate_physics_kernels.jl` had no pass or fail: it now uses the limits of `validate_counted_physics.jl`. Including `validate_corpus.jl` or `validate_corpus_gpu.jl` now only defines the function, so a script that includes one must call it. `validate_exit_codes.jl` fails when a validator drops the value of a `validate_*` call. It reads the files and cannot see a validator that only prints, so give each new validator a pass or fail.
+
+**v0.15.0: the random-kernel tester.** `test/random_lib.jl` writes a random kernel from a seed. STADE differentiates it in 10 configurations, and each result is compared with references that come from the primal. `test/random_run.jl` runs a range of seeds in child processes, so a process that dies gives `died` for its seed. Each failing seed gets a file with the source, the input and the failures. `test/validate_random_kernels.jl` runs fixed seeds and four planted errors. `test/random_known.tsv` lists the known failures: a new row fails the test, and a row that no longer appears also fails it. `STADE_SRC` selects another `STADE.jl` for `random_run.jl`. The default adjoint (`primal_outputs = true`) can leave an overwritten array element at an earlier value and not at the final primal value, because the reverse sweep pops saved values back. The plan and its open steps are in `claude/plan-random-kernel-tester.md`.
 
 **v0.14.4: a dead sabotage run is not a catch.** `sab_read` counted any run that failed as caught, also a process that was killed. Such a run proves nothing about the guard. A run with no Julia error and no `FAIL` line now runs once more. A second death gives `RESULT 0`, so the case is not caught. A run that stops with a Julia error is still a catch. The sabotage checks of `validate_array_snapshot`, `checkpoint_gpu_cpu`, `checkpoint_hvp`, `if_nesting`, `liveout` and `remat` start their own processes and do not have this rule.
 

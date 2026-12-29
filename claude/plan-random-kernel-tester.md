@@ -1,0 +1,163 @@
+# Implementation plan: random-kernel tester for STADE
+
+Status: steps 1 and 2 are done (v0.15.0). Steps 3 to 7 are not started.
+
+## 1. Goal
+
+The tester writes random kernels that obey `skill-stade`. STADE differentiates each kernel. The tester then checks the results against independent references.
+
+The target is the worst defect class: STADE generates code, the code runs, and the result is wrong. Several recent defects were of this class. The corpus holds only the shapes that a person thought to write.
+
+## 2. What the repository already has
+
+| File | What it does | What it does not do |
+|---|---|---|
+| `test/fuzz_int_state.jl` | Random kernels around integer state. Checks derivative values. | Covers one family of shapes. |
+| `test/fuzz_fp_entry.jl` | Random fixed-point loops. Checks derivative values. | Covers one family of shapes. |
+| `test/validate_battle_random.jl` | 200 random loop nests. Checks how STADE offloads each loop. | Does not check derivative values. |
+| `test/validate_ownership.jl` | Runs generated GPU code on a CPU shim. Reports shared writes. | Runs a fixed list of kernels. |
+
+The new tester reuses the oracles of `fuzz_int_state.jl` and the shim of `validate_ownership.jl`. An oracle is a reference that decides if a result is correct. The two old fuzzers stay as they are.
+
+## 3. Rules of the design
+
+1. **The primal is the truth.** Each derivative must agree with a reference that comes from the primal.
+2. **Only the primal can discard a kernel.** A STADE result must never cause a discard. Otherwise a defect can hide itself.
+3. **The generator obeys the contracts that STADE trusts** (section 4).
+4. **A refusal is not a pass.** The tester counts each refusal with its reason. An unknown reason is a failure.
+5. **A dead process is not a pass.** The tester writes each seed to disk before it runs the seed. It reports a seed without a result as `died`.
+6. **Each failure keeps its source and its input.** A seed alone is not enough, because Julia versions can give different random streams.
+
+## 4. Contracts of the generator
+
+A kernel that breaks one of these contracts gives a false alarm.
+
+- The indices of a gathered plain write are a permutation.
+- A symbolic size in an index is at least 1.
+- Each index is in range for each draw.
+- No finite-difference step changes a branch or a `while` condition.
+- No intermediate value is near a point where the function is not smooth. The tester compares two step sizes of the primal and discards a kernel when they disagree.
+- Each function call has a bounded argument, so that values do not overflow.
+
+## 5. Kernel grammar
+
+The generator builds a small tree, then prints it as Julia source. The tree also lets the tester remove parts of a failing kernel (section 8).
+
+| Level | Shapes |
+|---|---|
+| 1 | Elementwise loops, fused nests with `div` and `mod`, stencils with separate boundary statements, reductions into a length-1 array, gathers, scatter accumulations. |
+| 2 | Loops that carry a value, time loops, scalar temporaries that live across iterations, affine, `div`, `mod` and reversed indices, two threads that reach one element. |
+| 3 | Integer counters, an integer that the body reads before it assigns it, swaps, a scalar argument that the body assigns, data-dependent branches, `while` loops. |
+
+The generator records which features each kernel has. A run fails if a feature appears in no accepted kernel.
+
+## 6. Oracles
+
+| Oracle | Modes | Reference |
+|---|---|---|
+| `adjoint_fd` | adjoint, split adjoint | Central differences of the primal, at each input entry. |
+| `tangent_fd` | tangent | Central differences of the primal. |
+| `dot` | tangent and adjoint | The dot-product identity. |
+| `hvp_fd` | HVP | Central differences of the generated adjoint. |
+| `state` | adjoint, split adjoint | Every value that the primal gives each array element (see below). |
+| `ownership` | GPU code, `:cuda` | The CPU shim: no element depends on the order of the threads. |
+
+The adjoint does not leave each array at the final value of the primal. The reverse sweep pops saved values back. An element can end at its input, at an intermediate value or at its final value. The `state` oracle accepts each of these. It fails when an element holds any other value.
+
+The `dot` oracle cannot see an error that the tangent and the adjoint share. The `hvp_fd` oracle cannot see an error of the adjoint. For this reason, `adjoint_fd` and `tangent_fd` run for each kernel.
+
+Each mode runs with each legal combination of `keep_push_pop` and `fuse_ii_loops`. The split adjoint has a fixed combination.
+
+## 7. Results
+
+Each pair of kernel and configuration gets one result.
+
+| Result | Meaning | Is it a failure? |
+|---|---|---|
+| `ok` | All oracles pass. | No |
+| `refused` | STADE refuses with a listed reason. | No, but the tester counts it |
+| `wrong` | An oracle fails. | Yes |
+| `crash` | STADE or the generated code stops with an unlisted error. | Yes |
+| `died` | The process gives no result. | Yes |
+| `no_signal` | The primal changes no value. | Discard |
+| `invalid` | The primal itself stops with an error. | Generator defect |
+
+The file `test/random_known.tsv` lists the failures that are known and not yet fixed. A new row fails the test. A row that no longer appears also fails the test, so that the file stays correct.
+
+## 8. Reduction of a failing kernel
+
+A random kernel is hard to read. The tester removes statements, loops and branches one at a time. It keeps a removal if the same oracle still fails. It stops when no removal keeps the failure.
+
+The tester writes the small kernel, its input and the failed oracle to one file. A person decides if the file goes into `test/random-corpus/`.
+
+## 9. Files
+
+| File | Content |
+|---|---|
+| `test/random_lib.jl` | Grammar, printer, inputs, oracles, reduction. Function prefix `rk_`. |
+| `test/random_run.jl` | Command line: `FIRST_SEED LAST_SEED OUTDIR`. |
+| `test/validate_random_kernels.jl` | Fixed seeds for the suite. Sets its exit code. |
+| `test/random_known.tsv` | Known failures and refusal reasons. |
+| `test/random-corpus/` | Adopted failing kernels. |
+
+`src/STADE.jl` does not change in this plan. Each defect that the tester finds gets its own change.
+
+## 10. Steps
+
+| Step | Work | Done when |
+|---|---|---|
+| 1 | Core: one level-1 shape, `tangent_fd` and `adjoint_fd`, result table. Measure the time of one seed. | A planted error in a copy of STADE gives `wrong`. |
+| 2 | All level-1 shapes, all CPU oracles, all flags. | Each shape appears in an accepted kernel. |
+| 3 | Levels 2 and 3. | Each feature appears in an accepted kernel. |
+| 4 | `ownership` oracle. | A planted shared write gives `wrong`. |
+| 5 | Acceptance test on old versions (section 11). | The tester finds all four defects. |
+| 6 | Reduction of failing kernels. | Each defect of step 5 gives a kernel that a person can read at once. |
+| 7 | Suite entry, known-failure file, long run on `rome`. | The full suite passes, and the long run has a report. |
+
+A long run uses new seeds on `rome`. The number of parallel processes must fit the memory of the node. The v0.14.4 suite run can show how much memory the processes need.
+
+### Results of steps 1 and 2
+
+- The generator makes 1 to 3 blocks of the level-1 shapes. Some loop bodies also hold two scalar temporaries, because `fuse_ii_loops` acts on such loops.
+- Each kernel runs in 10 configurations: tangent, 4 adjoint, 4 HVP and the split adjoint.
+- One run of 6000 seeds on `rome` kept 5994 kernels. All 59940 results were `ok`. It found no refusal and no dead process. It took 436 s.
+- Each of four planted errors makes its oracle fail: `tangent_fd`, `adjoint_fd`, `state` and `hvp_fd`.
+- The tester found no defect in STADE so far.
+
+## 11. Acceptance test
+
+A tester that never fails proves nothing. The repository history gives four real defects. The tester runs against each old `src/STADE.jl` through the variable `STADE_SRC`.
+
+| Defect | Old version to test | Oracle that must fail |
+|---|---|---|
+| `fuse_ii_loops` reorders dependent iterations | `5f791f0` | `adjoint_fd` |
+| An integer is read before the block assigns it | `10a8c86` | `adjoint_fd` |
+| The split adjoint loses a reassigned scalar argument | `10a8c86` | `adjoint_fd` on the split adjoint |
+| Two GPU threads write one element | `db31ada` | `ownership` |
+
+If the tester misses a defect, the grammar or an oracle is too weak. Correct it before step 7. Do not write a special case for the old defect.
+
+## 12. Risks
+
+| Risk | Answer |
+|---|---|
+| False alarms from finite differences | Inputs stay away from thresholds. Two step sizes must agree for the primal. |
+| Too many refusals, so that little is tested | Report the refusal rate for each feature. Change the grammar when a feature is almost always refused. |
+| The shim differs from a real GPU | The shim checks ownership only. A later V100 run can check values of a sample. |
+| The shim or a validator does not work with an old version | Keep the harness outside `src/`. Record each version that it cannot load. |
+| Generated functions use much memory in one process | Start a new process after a fixed number of seeds. |
+
+## 13. Not in this plan
+
+- Fixed-point adjoints. `fuzz_fp_entry.jl` covers them.
+- Checkpoints, `stade_ddp` and JACC output. Add them after step 7.
+- Real GPU runs.
+- Performance checks.
+
+## 14. Decisions for you
+
+Each decision has a default. Work can start with the defaults.
+
+1. **GPU scope.** Default: the ownership check on the CPU shim, and no V100 run.
+2. **Suite cost.** Default: the fixed seeds stay below 10 minutes on one core. Step 1 gives the number of seeds that this allows.
+3. **Found defects.** Default: the tester records each defect in `random_known.tsv`, and I report it before I fix it.

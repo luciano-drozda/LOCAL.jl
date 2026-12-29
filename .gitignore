@@ -13,3 +13,6 @@ test/*-corpus/*_hv.jl
 *.cov
 *.log
 *.txt
+
+# Output of test/random_run.jl
+test/random-failures/
