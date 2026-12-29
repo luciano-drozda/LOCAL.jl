@@ -844,7 +844,7 @@ message names both variables. The shadow suffix rule is a frozen data shape:
 the guard refuses the clash and never renames.
 
 **Reserved names.** STADE builds names that start with `__`: `__cse_N`,
-`__icse_N`, `__hcse_N`, `__ihcse_N`, `__oldb_N`, `__bnd_N`, `__inl_...`, and
+`__icse_N`, `__hcse_N`, `__ihcse_N`, `__oldb_N`, `__seedb_N`, `__bnd_N`, `__inl_...`, and
 the GPU names (`__tid`, `__jacc_i`, `__ct_*` and others). Each generator
 numbers its names from 0, and the common-subexpression pass finds its
 own temporaries by prefix (`emit_cse_is_temp`, `emit_cse_prune`,
@@ -1166,6 +1166,15 @@ sensitivity is still needed. `agen_is_pure_accumulation` detects the
 shape, and `agen_distribute!`'s `skip_expr` argument suppresses the
 self-contribution. Everything else resets the shadow to `0.0` after
 distributing.
+
+The terms of a pure accumulation read `lhsb` one after the other. A term
+can write `lhsb`: in `a[i] = a[i] + a[1] * b[i]`, the term for `a[1]`
+updates `ab[1]`, which is `ab[i]` at `i = 1`. The terms after it then read
+a changed value (wrong until v0.16.1). `agen_accum_may_alias` finds the
+shape: two or more terms take the adjoint, and one writes the array of the
+left-hand side. The reverse sweep then reads a copy, `__seedb_N = ab[i]`.
+No copy is made when the two indices differ by a literal (`a[i - 1]` and
+`a[i]`).
 
 ### Branch scalars and branch flags
 
@@ -3164,6 +3173,7 @@ julia validate_battle_while.jl           # 200 random while bodies, against batt
 julia validate_corpus_gpu.jl             # live device parity -- needs a real GPU
 julia validate_exit_codes.jl             # every validator sets the exit code from its checks, seconds (v0.14.3)
 julia validate_random_kernels.jl         # random kernels on fixed seeds, and planted errors, about 13 minutes (v0.15.0)
+julia validate_accum_alias.jl            # accumulations that read their own target array (v0.16.1)
 julia random_run.jl 1 500 OUTDIR         # random kernels on the seeds that you choose
 ```
 
@@ -3358,7 +3368,9 @@ This work also found a defect of the GPU stage: a loop that writes one element f
 
 **v0.16.0: the tester writes harder kernels.** Its kernels now have carried values, loop nests, index forms that make two iterations reach one element, integer counters and swaps, assigned arguments, data-dependent branches and `while` loops. A run is only as good as its shapes: the first set passed, and it did not see the fusion defect of v0.13.0 when that defect was put back. `validate_random_kernels.jl` now puts back that defect and the one of v0.13.1, and the tester must see both. Add a planted error when you add a proof or a guard that the tester should cover.
 
-**Open defects found by the tester (v0.16.0).** `test/random-corpus/` holds one small kernel for each, and `random_known.tsv` holds its failing rows. The worst one: `a[i] = a[i] + a[1] * b[i]` gives a wrong adjoint and HVP with no error, because the reverse sweep reads `ab[i]` again after it updated `ab[1]`. Until the fix, copy `a[1]` into a local before the statement. The other two stop with an error, with `keep_push_pop = false` only.
+**Open defects found by the tester (v0.16.0).** Each has one small kernel: the fixed one is in `test/random-corpus/`, and the open ones are in `test/random-defects/` with their failing rows in `random_known.tsv`. Other validators walk every `*-corpus` directory, so a kernel that does not work yet must not be in one. The worst one is fixed in v0.16.1. The other two stop with an error, with `keep_push_pop = false` only.
+
+**v0.16.1: an accumulation that reads its own target array.** `a[i] = a[i] + a[1] * b[i]` gave a wrong adjoint and HVP with no error. The reverse sweep read `ab[i]` again after it updated `ab[1]`, and the two are one element at `i = 1`. It now reads a copy of `ab[i]`. The same error occurred with a gathered index (`a[j]` with `j = idx[i]`), with a sum into one element (`y[1] = y[1] + y[i] * b[i]`) and with a scatter that reads its target. `validate_accum_alias.jl` checks these shapes. The HVP check of the other validators compares with the adjoint, so it could not see the error.
 
 **v0.14.4: a dead sabotage run is not a catch.** `sab_read` counted any run that failed as caught, also a process that was killed. Such a run proves nothing about the guard. A run with no Julia error and no `FAIL` line now runs once more. A second death gives `RESULT 0`, so the case is not caught. A run that stops with a Julia error is still a catch. The sabotage checks of `validate_array_snapshot`, `checkpoint_gpu_cpu`, `checkpoint_hvp`, `if_nesting`, `liveout` and `remat` start their own processes and do not have this rule.
 

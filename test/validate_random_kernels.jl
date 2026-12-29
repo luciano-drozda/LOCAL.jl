@@ -3,7 +3,8 @@
 # The random-kernel tester on fixed seeds (random_lib.jl, random_run.jl), and the proof that it can fail: planted errors in copies of STADE.jl.
 #   - campaign: the failures of the fixed seeds equal the rows of random_known.tsv. A new row fails, and so does a row that no longer appears.
 #     Every shape and modifier of rk_wanted() appears in an accepted kernel, and every configuration has a kernel that passes.
-#   - corpus: each kernel of random-corpus/ (a defect that the tester found) fails as its rows of random_known.tsv say.
+#   - corpus: the kernels that the tester found, kept by hand. Each one of random-corpus/ (fixed) passes, and each one of random-defects/ (open) fails as its
+#     rows of random_known.tsv say. The other validators walk every *-corpus directory, so a kernel that does not work yet must not be in one.
 #   - runner: a process that dies gives `died` for its seed.
 #   - sabotage: each planted error makes the named check fail on some seed.
 isdefined(Main, :sab_read) || include(joinpath(@__DIR__, "sabotage_run.jl"))
@@ -17,9 +18,9 @@ function rk_known(path = joinpath(@__DIR__, "random_known.tsv"))
 end
 
 # (name, configuration, oracle) of every failure of the adopted kernels
-function rk_corpus(dir = joinpath(@__DIR__, "random-corpus"))
+function rk_corpus(dirs = [joinpath(@__DIR__, d) for d in ("random-corpus", "random-defects")])
     out = Tuple{String,String,String}[]
-    for f in sort(readdir(dir))
+    for dir in dirs, f in sort(readdir(dir))
         endswith(f, ".jl") || continue
         ex = only(x for x in Meta.parseall(read(joinpath(dir, f), String)).args if x isa Expr && x.head === :function)
         r = Base.invokelatest(rk_check, Base.remove_linenums!(ex), 1)

@@ -1,9 +1,4 @@
-# Known failures: seed or random-corpus kernel<TAB>configuration<TAB>oracle. A new row fails validate_random_kernels.jl, and so does a row that no longer appears.
-accumulation_reads_its_target	adjoint	adjoint_fd
-accumulation_reads_its_target	adjoint fuse	adjoint_fd
-accumulation_reads_its_target	adjoint nopp	adjoint_fd
-accumulation_reads_its_target	adjoint nopp fuse	adjoint_fd
-accumulation_reads_its_target	split	adjoint_fd
+# Known failures: seed or kept kernel (random-defects/)<TAB>configuration<TAB>oracle. A new row fails validate_random_kernels.jl, and so does a row that no longer appears.
 loop_variable_is_also_a_scalar	adjoint nopp	run
 loop_variable_is_also_a_scalar	adjoint nopp fuse	run
 loop_variable_is_also_a_scalar	hvp nopp	run

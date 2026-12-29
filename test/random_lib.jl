@@ -13,7 +13,7 @@ rk_shapes() = [:elem, :fused, :stencil, :reduce, :gather, :scatter_add, :scatter
                :counter, :int_carried, :swap, :arg_assign, :branch, :while_loop, :int_write, :nest]
 
 # what a run must see in accepted kernels: the shapes and the modifiers
-rk_wanted() = vcat(rk_shapes(), [:temps, :write_after_use, :fuse_changes, :time, :live_temp, :local_sum, :reversed, :stride, :two_reach,
+rk_wanted() = vcat(rk_shapes(), [:temps, :write_after_use, :fuse_changes, :time, :live_temp, :local_sum, :reversed, :stride, :two_reach, :self_read,
                                     :if_wrap, :while_time, :outer_time, :scalar_across])
 
 # ---- generator ----
@@ -194,7 +194,15 @@ function rk_block_hard(rng, kind::Symbol, k::Int, st, features)
         return Any[rk_for(:i, :(1:n), :($p = $half), :($t[$p] = $(rhs([one(s1), :($s2[$p])]))))]
     elseif kind === :overlap
         tag(:two_reach)
-        f = form(4)
+        f = form(8)
+        # an accumulation that reads the array it adds to, at an index that can equal the target
+        if f >= 5
+            tag(:self_read)
+            f == 5 && return Any[rk_for(:i, :(1:n), add(one(t), through([:($t[1]), one(s1)])))]
+            f == 6 && return Any[rk_for(:i, :(1:n), :($p = idx[i]), add(one(t), through([:($t[$p]), one(s1)])))]
+            f == 7 && return Any[rk_for(:i, :(1:n), :($p = idx[i]), add(:($t[$p]), through([one(t), one(s1)])))]
+            return Any[rk_for(:i, :(1:n), add(:($t[1]), through([one(t), one(s1)])))]
+        end
         # one element written by every pass: the last pass wins
         f == 1 && return Any[rk_for(:i, :(1:n), :($t[1] = $(rhs([one(s1), one(s2)]))))]
         # each pass writes its element and the next one
@@ -430,8 +438,8 @@ function rk_reference(seed::Int, kernel, expr, ints, values, mod)
     rng = Random.Xoshiro(seed + 15485863)
     h = 1e-6
     # smooth means that the forward and the backward difference agree
-    w = randn(rng, length(x0)); v = randn(rng, length(x0))
-    for d in (v, randn(rng, length(x0)), randn(rng, length(x0)))
+    w = STADE.val_randn(rng, length(x0)); v = STADE.val_randn(rng, length(x0))
+    for d in (v, STADE.val_randn(rng, length(x0)), STADE.val_randn(rng, length(x0)))
         forward = (F(x0 .+ h .* d) .- y0) ./ h
         backward = (y0 .- F(x0 .- h .* d)) ./ h
         maximum(abs.(forward .- backward)) <= 1e-3 * (1 + maximum(abs.(forward))) || return (:nonsmooth, "")

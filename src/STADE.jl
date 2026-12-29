@@ -539,7 +539,7 @@ function parse_check_shadow_names(name::Symbol, kinds::Dict{Symbol,Symbol})
     return nothing
 end
 
-# STADE builds names that start with `__`: `__cse_N`, `__icse_N`, `__hcse_N`, `__ihcse_N`, `__oldb_N`, `__bnd_N` and more. Each generator numbers its own
+# STADE builds names that start with `__`: `__cse_N`, `__icse_N`, `__hcse_N`, `__ihcse_N`, `__oldb_N`, `__seedb_N`, `__bnd_N` and more. Each generator numbers its own
 # from 0, and the common-subexpression pass finds its own temporaries by prefix. A source variable with such a name is taken for a temporary, and the
 # derivative comes out wrong or names an undefined variable, with no message about the name. The one family that exists before the generators run is the
 # inliner's `__inl_<callee>_<site>_<i>`: the file functions inline first and pass the inlined kernel on, so that form is allowed. When the kernel that
@@ -1852,12 +1852,12 @@ end
 #
 # Before vs after doubling: an hvp body goes through this pass twice, and the second run must not
 # adopt, prune, or renumber the first run's names.
-# `__oldb_*` belongs here too: agen_backward_assign's captured incoming adjoint is float-valued, and
+# `__oldb_*` and `__seedb_*` belong here too: agen_backward_assign's copies of the incoming adjoint are float-valued, and
 # an expression whose only non-constant read is one of them would otherwise be classed as integer,
 # take the `__icse_` prefix, and be denied the second-order shadow it needs.
 emit_cse_is_float_temp(v) = v isa Symbol &&
     (startswith(string(v), "__cse_") || startswith(string(v), "__hcse_") ||
-     startswith(string(v), "__oldb_"))
+     startswith(string(v), "__oldb_") || startswith(string(v), "__seedb_"))
 
 emit_cse_is_temp(v) = v isa Symbol &&
     (emit_cse_is_float_temp(v) || startswith(string(v), "__icse_") || startswith(string(v), "__ihcse_"))
@@ -7156,7 +7156,13 @@ function agen_backward_assign(stmt, kinds, active_map, value_needed, reassigned,
         if stmt.active
             lhsb = agen_shadow(stmt.lhs)
             if is_accum
-                agen_distribute!(stmt.tree, lhsb, exprs; skip_expr = stmt.lhs)
+                seed = lhsb
+                # a term may update lhsb itself (`a[i] = a[i] + a[1] * b[i]` at i == 1), so the terms after it read a copy
+                if agen_accum_may_alias(stmt, var)
+                    seed = Symbol("__seedb_", length(exprs))
+                    push!(exprs, Expr(:(=), seed, lhsb))
+                end
+                agen_distribute!(stmt.tree, seed, exprs; skip_expr = stmt.lhs)
             else
                 # A leaf whose slot exactly matches lhs is a genuine, non-identity self-reference --
                 # is_accum only catches the identity case. Its contribution can't accumulate into lhsb
@@ -7185,6 +7191,51 @@ function agen_backward_assign(stmt, kinds, active_map, value_needed, reassigned,
         end
     end
     return exprs
+end
+
+# True if two or more terms take the incoming adjoint and one of them writes the array of lhs, at an index that can equal that of lhs at
+# runtime. One term alone reads the adjoint before it writes, so it needs no copy.
+function agen_accum_may_alias(stmt, var)
+    targets = Any[]
+    agen_distribute_targets!(stmt.tree, stmt.lhs, targets)
+    return length(targets) > 1 && any(t -> t isa Expr && t.head == :ref && t.args[1] == var && !agen_never_same_slot(t, stmt.lhs), targets)
+end
+
+# True if two refs of one array differ by a literal in some index (`a[i - 1]` and `a[i]`), so that they are two elements at every iteration
+function agen_never_same_slot(x, y)
+    (y isa Expr && y.head == :ref && length(x.args) == length(y.args)) || return false
+    for k in 2:length(x.args)
+        xbase, xoff = agen_split_offset(x.args[k])
+        ybase, yoff = agen_split_offset(y.args[k])
+        xbase == ybase && xoff != yoff && return true
+    end
+    return false
+end
+
+# an index as (rest, literal offset): `i - 1` is (i, -1), `3` is (nothing, 3)
+function agen_split_offset(e)
+    e isa Integer && return (nothing, e)
+    if e isa Expr && e.head == :call && length(e.args) == 3
+        op, l, r = e.args
+        op == :+ && r isa Integer && return (l, r)
+        op == :+ && l isa Integer && return (r, l)
+        op == :- && r isa Integer && return (l, -r)
+    end
+    return (e, 0)
+end
+
+# the slots that agen_distribute! writes, in its order and with its skip rule
+function agen_distribute_targets!(node, skip_expr, targets)
+    node.active || return nothing
+    if node.kind == :leaf
+        node.expr == skip_expr || push!(targets, node.expr)
+        return nothing
+    end
+    for child in node.children
+        child.expr == skip_expr && continue
+        agen_distribute_targets!(child, nothing, targets)
+    end
+    return nothing
 end
 
 # Recursively distributes `seed` through a lin_node tree, accumulating `target = target + contribution` at every active leaf
@@ -7326,7 +7377,7 @@ end
 function hvp_register_temp_shadows!(shadow_of, stmts)
     for e in stmts
         if e isa Expr && e.head == :(=) && e.args[1] isa Symbol &&
-           (startswith(string(e.args[1]), "__cse_") || startswith(string(e.args[1]), "__oldb_"))
+           (startswith(string(e.args[1]), "__cse_") || startswith(string(e.args[1]), "__oldb_") || startswith(string(e.args[1]), "__seedb_"))
             any(haskey(shadow_of, v) for v in emit_cse_reads!(e.args[2], Set{Symbol}())) || continue
             hvp_tangent_expr(e.args[2], shadow_of) == 0.0 && continue
             shadow_of[e.args[1]] = tgen_shadow(e.args[1])
