@@ -10535,7 +10535,7 @@ function cgen_shared_range(lo, hi, step, env, bound, cap)
     return (Any[], false)
 end
 # Runs the body for thread `t` and records each plain write; an element that another thread recorded is a hit.
-function cgen_shared_walk!(body, env, bound, t, seen, hit, work)
+function cgen_shared_walk!(body, env, bound, t, seen, hit, work, adds::Bool = false)
     for st in body
         work[] -= 1
         work[] < 0 && return nothing
@@ -10544,7 +10544,7 @@ function cgen_shared_walk!(body, env, bound, t, seen, hit, work)
             v === nothing ? delete!(env, st.lhs) : (env[st.lhs] = v)
         elseif st.kind == :assign && st.lhs isa Expr && st.lhs.head == :ref && st.lhs.args[1] isa Symbol
             # an additive update is atomic, so it may be shared
-            findfirst(x -> x == st.lhs, cgen_flatten_sum(st.rhs)) === nothing || continue
+            adds || findfirst(x -> x == st.lhs, cgen_flatten_sum(st.rhs)) === nothing || continue
             idx = Any[cgen_shared_eval(x, env, bound) for x in st.lhs.args[2:end]]
             any(isnothing, idx) && continue
             key = (st.lhs.args[1], Any[(v[1], sort!(collect(v[2]))) for v in idx])
@@ -10554,7 +10554,7 @@ function cgen_shared_walk!(body, env, bound, t, seen, hit, work)
             !whole && length(vals) > 5 && (vals = vals[1:5])
             for v in vals
                 env[st.var] = v
-                cgen_shared_walk!(st.body, env, bound, t, seen, hit, work)
+                cgen_shared_walk!(st.body, env, bound, t, seen, hit, work, adds)
             end
             delete!(env, st.var)
             whole || foreach(x -> delete!(env, x), cgen_all_assigned_scalars(st.body))
@@ -10563,11 +10563,11 @@ function cgen_shared_walk!(body, env, bound, t, seen, hit, work)
             if c === nothing
                 # a condition on data can be true in two threads: run both arms, keep what both agree on
                 other = copy(env)
-                cgen_shared_walk!(st.then, env, bound, t, seen, hit, work)
-                cgen_shared_walk!(st.els, other, bound, t, seen, hit, work)
+                cgen_shared_walk!(st.then, env, bound, t, seen, hit, work, adds)
+                cgen_shared_walk!(st.els, other, bound, t, seen, hit, work, adds)
                 filter!(p -> get(other, p[1], nothing) == p[2], env)
             else
-                cgen_shared_walk!(c ? st.then : st.els, env, bound, t, seen, hit, work)
+                cgen_shared_walk!(c ? st.then : st.els, env, bound, t, seen, hit, work, adds)
             end
         elseif st.kind == :while
             foreach(x -> delete!(env, x), cgen_all_assigned_scalars(st.body))
@@ -10592,6 +10592,80 @@ function cgen_write_shared_proven(body::Vector{NamedTuple}, thread_var::Symbol, 
     end
     return hit
 end
+# Arrays that the loop copies into a stack or back out of one, element by element. Only exact copies count, direct or through one scalar: an
+# adjoint that uses a stacked value in a sum does not restore anything.
+function cgen_stacked_arrays!(body::Vector{NamedTuple}, copied::Dict{Symbol,Symbol}, out::Set{Symbol})
+    source(e) = e isa Symbol ? get(copied, e, nothing) : e isa Expr && e.head == :ref && e.args[1] isa Symbol ? e.args[1] : nothing
+    for st in body
+        if st.kind == :assign && st.lhs isa Symbol
+            v = source(st.rhs)
+            v === nothing ? delete!(copied, st.lhs) : (copied[st.lhs] = v)
+        elseif st.kind == :assign && st.lhs isa Expr && st.lhs.head == :ref && st.lhs.args[1] isa Symbol
+            to, from = st.lhs.args[1], source(st.rhs)
+            from === nothing && continue
+            cgen_is_stack_name(to) && !cgen_is_stack_name(from) && push!(out, from)
+            cgen_is_stack_name(from) && !cgen_is_stack_name(to) && push!(out, to)
+        elseif st.kind == :if
+            cgen_stacked_arrays!(st.then, copy(copied), out); cgen_stacked_arrays!(st.els, copy(copied), out)
+        elseif st.kind == :for || st.kind == :while
+            cgen_stacked_arrays!(st.body, copy(copied), out)
+        end
+    end
+    return out
+end
+
+function cgen_body_symbols!(body::Vector{NamedTuple}, out::Set{Symbol})
+    for st in body
+        if st.kind == :assign
+            cgen_expr_symbols(st.lhs, out); cgen_expr_symbols(st.rhs, out)
+        elseif st.kind == :if
+            cgen_expr_symbols(st.cond, out); cgen_body_symbols!(st.then, out); cgen_body_symbols!(st.els, out)
+        elseif st.kind == :for
+            foreach(e -> cgen_expr_symbols(e, out), (st.lo, st.step, st.hi)); cgen_body_symbols!(st.body, out)
+        elseif st.kind == :while
+            cgen_expr_symbols(st.cond, out); cgen_body_symbols!(st.body, out)
+        end
+    end
+    return out
+end
+
+# Arrays that the loop saves or restores while two of its iterations write one element. Each iteration then saves a partial value and each restore
+# overwrites the others, and the saved read keeps an addition from becoming atomic, so only the loop's own order is correct. The index arithmetic is run
+# with sample sizes. An element must be shared under every sample, so a layout such as `(i-1)*m + j`, one-to-one for the sizes it is meant for, stays split.
+function cgen_stacked_shared_arrays(body::Vector{NamedTuple}, thread_var::Symbol, bounds, known_consts, outer_defs)
+    shared = cgen_stacked_arrays!(body, Dict{Symbol,Symbol}(), Set{Symbol}())
+    isempty(shared) && return shared
+    lo, step, hi = bounds
+    bound = cgen_all_assigned_scalars(body)
+    cgen_collect_loop_vars!(body, bound)
+    push!(bound, thread_var)
+    used = cgen_body_symbols!(body, Set{Symbol}())
+    foreach(e -> cgen_expr_symbols(e, used), (lo, step, hi))
+    free = sort!(collect(setdiff(used, bound)))
+    for sample in (i -> 3, i -> 3 + i, i -> 4 + length(free) - i)
+        env = Dict{Symbol,Any}(v => (sample(i), Dict{Symbol,Int}()) for (i, v) in enumerate(free))
+        for (v, c) in known_consts
+            c isa Integer && !(v in bound) && (env[v] = (Int(c), Dict{Symbol,Int}()))
+        end
+        # a size the host derives from others (`nm = n * m`) follows its definition
+        for _ in 1:3, v in free
+            haskey(outer_defs, v) && !haskey(known_consts, v) || continue
+            x = cgen_shared_eval(outer_defs[v], env, bound)
+            x === nothing || (env[v] = x)
+        end
+        threads, _ = cgen_shared_range(lo, hi, step, env, bound, 256)
+        seen = Dict{Any,Int}()
+        hit = Set{Symbol}()
+        work = Ref(200_000)
+        for (t, v) in enumerate(threads)
+            cgen_shared_walk!(body, merge(env, Dict{Symbol,Any}(thread_var => v)), bound, t, seen, hit, work, true)
+        end
+        intersect!(shared, hit)
+        isempty(shared) && break
+    end
+    return shared
+end
+
 # Arrays with two distinct write index vectors, at least one of them not an additive self-reference (an additive pair is repaired by an
 # atomic), that provably address one element from two threads. Same-body let-bindings are folded into the indices first.
 function cgen_overlap_proven_arrays(body::Vector{NamedTuple}, thread_var::Symbol)
@@ -11103,6 +11177,8 @@ function cgen_split_loop_gate(body::Vector{NamedTuple}, loopvar::Symbol, known_c
     isempty(overlap) || return (synth = nothing, reason = :overlap, array = minimum(overlap), idiom = false, saveonly = saveonly)
     shared = bounds === nothing ? Set{Symbol}() : cgen_write_shared_proven(body, loopvar, bounds, known_consts)
     isempty(shared) || return (synth = nothing, reason = :overlap, array = minimum(shared), idiom = false, saveonly = saveonly)
+    stacked = bounds === nothing ? Set{Symbol}() : cgen_stacked_shared_arrays(body, loopvar, bounds, known_consts, outer_defs)
+    isempty(stacked) || return (synth = nothing, reason = :overlap, array = minimum(stacked), idiom = false, saveonly = saveonly)
     rmw = cgen_rmw_hazard_arrays(body)
     union!(rmw, cgen_acc_read_hazard_arrays(body, loopvar))
     isempty(rmw) || return (synth = nothing, reason = :rmw, array = minimum(rmw), idiom = false, saveonly = saveonly)

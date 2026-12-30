@@ -1,6 +1,6 @@
 # Implementation plan: random-kernel tester for STADE
 
-Status: steps 1 to 3 are done (v0.16.0). The wrong gradient that step 3 found is fixed (v0.16.1), and its two crashes are fixed (v0.16.2). The work on the crashes found one more wrong gradient, which is fixed (v0.16.3). Step 4, the `ownership` oracle, is done (v0.17.0). It found one defect in the GPU code, which is open. Steps 5 to 7 are not started.
+Status: steps 1 to 3 are done (v0.16.0). The wrong gradient that step 3 found is fixed (v0.16.1), and its two crashes are fixed (v0.16.2). The work on the crashes found one more wrong gradient, which is fixed (v0.16.3). Step 4, the `ownership` oracle, is done (v0.17.0). It found one defect in the GPU code, which is fixed (v0.17.1). Steps 5 to 7 are not started.
 
 ## 1. Goal
 
@@ -166,11 +166,12 @@ One run of 16000 seeds on `rome` kept 14971 kernels. It found two crashes. The r
 - Each of four planted errors makes its oracle fail: two shared writes (`ownership`) and two wrong values (`gpu_fd` and `gpu_hvp_fd`).
 - The GPU check makes a batch of 50 seeds about two times slower (133 s to 268 s on 2 cores).
 - One run of 16000 seeds on `rome` kept 15030 kernels. Of them, 7720 accept `keep_push_pop = false`. For the GPU adjoint, 7599 were `ok`, 106 were `shared_primal` and 15 were `wrong`. It found no crash and no wrong value. The run took 53 minutes.
-- All 15 `wrong` kernels have the open defect below. A script checked the generated code of each one.
+- All 15 `wrong` kernels had the defect below. A script checked the generated code of each one.
+- With the fix, the same 16000 seeds give no failure. For the GPU adjoint, 7630 are `ok` and 90 are `shared_primal`.
 - A scan of `val-corpus/`, the other corpora and `benchmarks/` found the code pattern of the defect in five kernels. By inspection, the index of each one is one-to-one. The scan read 426 GPU adjoints.
 - The passes for large arrays run seldom or never on these kernels. These passes are the contraction, row-block, column-block and cuBLAS passes. `validate_ownership.jl` still has to cover them.
 
-### Open defect found in step 4: a saved value turns an addition into a plain store
+### Defect found in step 4, fixed in v0.17.1: a saved value turns an addition into a plain store
 
 ```julia
 for i = 1:n
@@ -186,13 +187,22 @@ end
 ```
 
 - The kernel obeys `skill-stade`: the addition does not depend on the order of the threads.
-- The CPU code is correct.
-- The CUDA adjoint saves the old `y[i]` in the kernel that adds to it. The kernel then holds `t = y[i]`, a store of `t` to the stack, and `y[i] = t + …`. The atomic add is lost.
-- On a V100, the gradient of the row sum above was wrong by 23% at `n = m = 8`, with no error. The same sum as two nested loops matched the CPU to 2e-16.
-- A variant with the index `i + j - 1` and `n = m = 64` was wrong by 93%.
-- The row sum `y[i]` and the index `i + j - 1` have the defect. The column sum `y[j]`, two nested loops and the index `(i - 1) * m + j` do not.
-- It occurs only when the adjoint saves the target, so when an earlier statement reads `y` nonlinearly.
-- The kernel is `test/random-defects/flat_row_sum_saves_its_target.jl`. STADE is not changed yet.
+- The CPU code was correct.
+- The CUDA adjoint saved the old `y[i]` in the kernel that added to it. The kernel held `t = y[i]`, a store of `t` to the stack, and `y[i] = t + …`. The atomic add was lost.
+- The restore in the reverse loop had the same fault. Each thread of a row wrote a different saved value to `y[i]`.
+- The column sum `y[j]`, two nested loops and the index `(i - 1) * m + j` did not have the defect.
+
+The fix is in `cgen_split_loop_gate` (`cgen_stacked_shared_arrays`):
+
+- It applies to a loop that copies elements of an array into a stack, or back out of one.
+- It runs the index arithmetic with three sets of sample sizes. An element must be shared by two iterations in each set.
+- Such a loop runs in one thread. So its order is the order of the CPU code.
+- The GPU code of the 515 kernel files in `test/` and `benchmarks/` did not change (primal, adjoint and HVP).
+- On a V100, ten shapes matched the CPU to 8e-15 for the adjoint and the HVP. The old code was wrong by 62% to 100% on the row sum.
+- The cost is speed. At `n = m = 1024` the adjoint of the flat row sum takes 579 ms in one thread. The same sum as two nested loops takes 1.5 ms.
+- The kernels are in `test/random-corpus/`: `flat_row_sum_saves_its_target.jl`, `flat_antidiagonal_sum_saves_its_target.jl` and `inner_loop_row_sum_saves_its_target.jl`.
+
+A later change can keep such a loop parallel. It saves the whole array once before the loop, and restores it once.
 
 ### Finding of step 4: a flattened loop with a colliding plain write
 
@@ -207,12 +217,13 @@ end
 
 - Several values of `k` give the same `p`. The last one must win.
 - The CPU code is correct.
-- The CUDA code runs one thread for each `k`. The values of the primal and of the gradient then depend on the order of the threads. STADE gives no error.
+- The CUDA code of the primal runs one thread for each `k`. Its values then depend on the order of the threads. STADE gives no error.
+- Since v0.17.1, the CUDA adjoint and HVP of such a kernel run in one thread, because they save the old value.
 - The same applies to `p = (i - 1) * 2 + j` when `m > 2`.
 - STADE does this on purpose. It cannot prove that the usual layout `(i - 1) * m + j` has no collision, so it trusts each plain write (comment above `cgen_race_write_arrays`).
 - Such a kernel breaks rule 2 of `skill-stade`, because its iterations are not independent. STADE runs `a[div(i - 1, 2) + 1] = …` in one thread.
 - The tester detects this case with no help from STADE: it runs the primal and records each plain write. It then reports `shared_primal`.
-- Decision for you: keep the trust, or make STADE run a loop in one thread when its index is provably not one-to-one (`i + j - 1`, or a literal stride). The second choice does not cover each case.
+- Decision for you: keep the trust for the primal, or make STADE run the primal loop in one thread when the sample sizes show a shared element.
 
 ## 11. Acceptance test
 

@@ -1,5 +1,1 @@
 # Known failures: seed or kept kernel (random-defects/)<TAB>configuration<TAB>oracle. A new row fails validate_random_kernels.jl, and so does a row that no longer appears.
-flat_row_sum_saves_its_target	gpu	ownership
-flat_row_sum_saves_its_target	gpu fuse	ownership
-flat_row_sum_saves_its_target	gpu_hvp	ownership
-flat_row_sum_saves_its_target	gpu_hvp fuse	ownership

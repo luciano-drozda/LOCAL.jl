@@ -1,7 +1,7 @@
 # flat_row_sum_saves_its_target(a, y, b, s, n, m)
 #
-# A row sum written as one flattened loop, after a loop that reads y. Open defect: the CUDA adjoint saves the old y[i] in the same kernel that adds
-# to it, so the addition becomes a plain store and two threads of one row lose updates.
+# A row sum written as one flattened loop, after a loop that reads y. The adjoint saves the old y[i] while other iterations of the row add to it, so
+# the loop runs in one thread (v0.17.1). Before, the addition became a plain store and two threads of one row lost updates.
 #
 # a: output of length n, one term added to each element
 # y: array of length n, read by the first loop, then each row is added to it
