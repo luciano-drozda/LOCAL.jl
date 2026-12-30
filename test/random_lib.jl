@@ -14,7 +14,7 @@ rk_shapes() = [:elem, :fused, :stencil, :reduce, :gather, :scatter_add, :scatter
 
 # what a run must see in accepted kernels: the shapes and the modifiers
 rk_wanted() = vcat(rk_shapes(), [:temps, :write_after_use, :fuse_changes, :time, :live_temp, :local_sum, :reversed, :stride, :two_reach, :self_read,
-                                    :if_wrap, :while_time, :outer_time, :scalar_across])
+                                    :if_wrap, :while_time, :outer_time, :scalar_across, :loopvar_scalar])
 
 # ---- generator ----
 
@@ -257,7 +257,7 @@ function rk_block_hard(rng, kind::Symbol, k::Int, st, features)
         return Any[:($o = div(n, 1)), :($u = c), :($q = 1), rk_while(:($q <= $o), :($u = sin($u + $s1[$q])), :($q = $q + 1)), add(:($t[1]), :($u * $s2[1]))]
     elseif kind === :nest
         # a loop in a loop that is not flattened
-        f = form(5)
+        f = form(6)
         inner(range, body...) = rk_for(:j, range, body...)
         f == 1 && return Any[rk_for(:i, :(1:n), :($w = 0.0), inner(:(1:n), :($w = $w + $(rhs([:($s1[j]), one(s2)])))), :($t[i] = sin($w)))]
         f == 2 && return Any[rk_for(:i, :(1:n), inner(:(1:i), add(one(t), rhs([:($s1[j]), one(s2)]))))]
@@ -267,6 +267,12 @@ function rk_block_hard(rng, kind::Symbol, k::Int, st, features)
             body = Any[:($p = idx[i]), :($w = 0.0), inner(:(1:$p), :($w = $w + $(rhs([:($s1[j]), one(s2)])))), add(one(t), :($w * $w))]
             rand(rng) < 0.5 && push!(body, :(idx[i] = mod(idx[i], n) + 1))
             return Any[rk_for(:i, :(1:n), body...)]
+        end
+        # a scalar bound with the name of a loop variable, next to a loop with that variable
+        if f == 6
+            tag(:loopvar_scalar)
+            return Any[rk_for(:k, :(1:2), rk_for(:i, :(1:n), :($t[i] = $(rhs([one(s1), one(t)])))), :(i = mod(k, n) + 1),
+                              inner(:(1:i), add(:($t[j]), rhs([:($s1[j]), :($s2[j])]))))]
         end
         return Any[rk_for(:i, :(1:n), inner(:(1:n), add(:($t[j]), rhs([:($s1[i]), :($s2[j])]))))]
     else # :int_write

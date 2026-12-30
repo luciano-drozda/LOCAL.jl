@@ -1,11 +1,6 @@
 # Known failures: seed or kept kernel (random-defects/)<TAB>configuration<TAB>oracle. A new row fails validate_random_kernels.jl, and so does a row that no longer appears.
-loop_variable_is_also_a_scalar	adjoint nopp	run
-loop_variable_is_also_a_scalar	adjoint nopp fuse	run
-loop_variable_is_also_a_scalar	hvp nopp	run
-loop_variable_is_also_a_scalar	hvp nopp fuse	run
-loop_variable_is_also_a_scalar	split	run
-sizing_replays_half_a_local	adjoint nopp	run
-sizing_replays_half_a_local	adjoint nopp fuse	run
-sizing_replays_half_a_local	hvp nopp	run
-sizing_replays_half_a_local	hvp nopp fuse	run
-sizing_replays_half_a_local	split	run
+two_retired_bounds_nested	adjoint	adjoint_fd
+two_retired_bounds_nested	adjoint fuse	adjoint_fd
+two_retired_bounds_nested	adjoint nopp	adjoint_fd
+two_retired_bounds_nested	adjoint nopp fuse	adjoint_fd
+two_retired_bounds_nested	split	adjoint_fd

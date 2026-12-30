@@ -4547,7 +4547,11 @@ end
 # undefined name. It is refused here, with the alternative named.
 function agen_refuse_unsized(kernel, fargs, body)
     free = agen_init_free_names(fargs, body)
-    isempty(free) && return nothing
+    isempty(free) || agen_error_unsized(kernel, free)
+    return nothing
+end
+
+function agen_error_unsized(kernel, names)
     defs = Dict{Symbol,Any}()
     function find(stmts)
         for st in stmts
@@ -4562,13 +4566,13 @@ function agen_refuse_unsized(kernel, fargs, body)
     end
     find(kernel.body)
     what = String[]
-    for v in free
+    for v in names
         push!(what, haskey(defs, v) ? "`$(v)` (= `$(defs[v])`)" : "`$(v)`")
     end
     error("stade_adjoint: `keep_push_pop = false` cannot size the stacks of `$(kernel.sig.name)`: the size depends on " *
           join(what, ", ") * ", which cannot be rebuilt before the kernel runs. The sizing function rebuilds a scalar only from " *
-          "the arguments and from arrays that the kernel never writes, and only if the scalar is assigned once. Pass the loop " *
-          "bound as an integer argument, or use keep_push_pop = true")
+          "the arguments and from arrays that the kernel never writes, and only if the scalar is assigned once. No loop bound " *
+          "with a stack below it may read the variable of a loop around it. Pass the loop bound as an integer argument, or use keep_push_pop = true")
 end
 
 # :array/:value stacks hold the popped Float64 scalar itself (every push is one exact lhs
@@ -5349,6 +5353,82 @@ function agen_tier_b_walk(body, seq_reassigned)
     return nothing
 end
 
+# ---- what initstacks_* can rebuild ----
+# The sizing function runs before the kernel. It replays the scalar assignments that read no array. A scalar that reads an array, or that reads such a
+# scalar, has no known value there: its assignment is not replayed (`skip`). A loop whose header reads one, or reads the variable of a loop around it, has
+# no trip count there (`bad`), and a stack with a site below it cannot be sized (`below`, per statement list). Walks the kernel once, in program order.
+function agen_replay_plan(kernel, kinds)
+    plan = (skip = Set{Tuple{UInt,Int}}(), bad = Dict{Tuple{UInt,Int},Symbol}(), below = Dict{UInt,Symbol}())
+    ctx = (kinds = kinds, written = agen_written_arrays!(kernel.body, Set{Symbol}()), counts = agen_count_assign_sites(kernel.body), top = objectid(kernel.body), plan = plan)
+    agen_replay_walk!(kernel.body, ctx, Set{Symbol}(), Set{Symbol}(), false, nothing)
+    return plan
+end
+
+# `unknown` (updated in place): the scalars with no known value at this point. `loopvars`: the variables of the loops around it, back to the ragged block if
+# there is one, whose sizing loop has its own variable. `in_block`: the block skeleton replays no nested loop. `under`: the bad loop around, if any.
+function agen_replay_walk!(body, ctx, unknown, loopvars, in_block, under)
+    under === nothing || get!(ctx.plan.below, objectid(body), under)
+    for (idx, stmt) in enumerate(body)
+        key = (objectid(body), idx)
+        if stmt.kind == :assign
+            stmt.lhs isa Symbol || continue
+            reads = Set{Symbol}()
+            agen_collect_expr_vars!(stmt.rhs, reads)
+            blind = !isempty(intersect(reads, unknown))
+            # a top-level scalar assigned once from arrays that the kernel never writes is rebuilt by agen_init_derived_stmts
+            derived = !blind && objectid(body) == ctx.top && get(ctx.counts, stmt.lhs, 0) == 1 && isempty(intersect(reads, ctx.written))
+            if blind || agen_expr_reads_array(stmt.rhs, ctx.kinds)
+                push!(ctx.plan.skip, key)
+                derived ? delete!(unknown, stmt.lhs) : push!(unknown, stmt.lhs)
+            else
+                delete!(unknown, stmt.lhs)
+            end
+        elseif stmt.kind == :for
+            reads = agen_for_bound_vars(stmt)
+            lost = sort(collect(union(intersect(reads, unknown), intersect(reads, loopvars))); by = string)
+            isempty(lost) || (ctx.plan.bad[key] = first(lost))
+            is_block = !in_block && agen_tier_b_walk(stmt.body, agen_collect_reassigned(stmt.body, true)) !== nothing
+            inner_vars = is_block ? Set{Symbol}() : union(loopvars, [stmt.var])
+            shadowed = stmt.var in unknown
+            delete!(unknown, stmt.var)
+            exit = agen_replay_loop!(stmt.body, ctx, unknown, inner_vars, in_block || is_block, isempty(lost) ? under : first(lost))
+            assigned = agen_collect_reassigned(stmt.body, true)
+            # a nested loop of a block is not replayed, and a loop with no trip count runs an unknown number of times
+            union!(unknown, in_block || !isempty(lost) ? assigned : exit)
+            shadowed && push!(unknown, stmt.var)
+        elseif stmt.kind == :while
+            agen_replay_loop!(stmt.body, ctx, unknown, loopvars, in_block, under)
+            union!(unknown, agen_collect_reassigned(stmt.body, true))
+        elseif stmt.kind == :if
+            reads = Set{Symbol}()
+            agen_collect_expr_vars!(stmt.cond, reads)
+            lost = sort(collect(intersect(reads, unknown)); by = string)
+            isempty(lost) || (ctx.plan.bad[key] = first(lost))
+            # the sizing function evaluates the condition on the arrays as they are on entry: the arm it takes may not be the kernel's
+            blind = !isempty(lost) || !isempty(intersect(reads, ctx.written))
+            els = copy(unknown)
+            agen_replay_walk!(stmt.then, ctx, unknown, loopvars, in_block, under)
+            agen_replay_walk!(stmt.els, ctx, els, loopvars, in_block, under)
+            union!(unknown, els)
+            blind && union!(unknown, agen_collect_reassigned(stmt.then, true), agen_collect_reassigned(stmt.els, true))
+        end
+    end
+    return nothing
+end
+
+# a loop body to a fixed point: a scalar lost late in one pass is lost at the start of the next. Returns the unknown set at the end of a pass.
+function agen_replay_loop!(body, ctx, unknown, loopvars, in_block, under)
+    entry = copy(unknown)
+    while true
+        exit = copy(entry)
+        agen_replay_walk!(body, ctx, exit, loopvars, in_block, under)
+        issubset(exit, entry) && return exit
+        union!(entry, exit)
+    end
+end
+
+agen_replayed(layout, body, idx) = !((objectid(body), idx) in layout.skip)
+
 # ---- layout construction ----
 # Walks kernel.body once, in exactly agen_forward_body's push-gating order, recording each occurrence's
 # stack, key, and local multiplicity, then folds those into per-stack running-sum base offsets and total
@@ -5512,6 +5592,13 @@ function agen_layout(kernel, kinds, active_map, value_needed, reassigned, exempt
             sizes[stack] = expr
         end
     end
+    plan = agen_replay_plan(kernel, kinds)
+    lost = Symbol[]
+    for (key, entry) in offsets
+        stack = entry[1] === :ragged ? entry[2] : entry[1]
+        stack in ineligible || !haskey(plan.below, key[1]) || push!(lost, plan.below[key[1]])
+    end
+    isempty(lost) || agen_error_unsized(kernel, sort(unique(lost); by = string))
     # a snapshot stack counts iterations, and every iteration holds a whole copy of its array
     for ((kind, arr), stack) in stacks
         A = agen_asnap_site_array((kind = kind, array = arr), kinds)
@@ -5544,7 +5631,7 @@ function agen_layout(kernel, kinds, active_map, value_needed, reassigned, exempt
     free = intersect(free, Set(kernel.sig.args))
     return (offsets = offsets, sizes = sizes, blocks = blocks, block_of = block_of, block_totals = block_totals,
             tainted_stacks = ineligible, free_vars = sort(collect(free); by = string),
-            derived_vars = derived, captures = captures, par = agen_loop_par_map(kernel))
+            derived_vars = derived, captures = captures, par = agen_loop_par_map(kernel), skip = plan.skip, bad = plan.bad)
 end
 
 function agen_layout_walk_top!(body, kinds, active_map, value_needed, reassigned, exempt, stacks, loop_ctx, offsets, current, blocks, block_of, block_touched, ineligible, seq_reassigned, block_counter, push_pop, cap = nothing, later = Set{Symbol}())
@@ -5646,7 +5733,8 @@ function agen_tier_b_sizing_stmts(kernel, active_map, value_needed, exempt, stac
     decls = Any[Expr(:(=), total_of[nm], 0) for nm in sort(collect(tainted_stacks); by = string)]
     reassigned = agen_collect_reassigned_all(kernel.body)
     body = agen_tier_b_sizing_walk(kernel.body, kernel.sig.kinds, active_map, value_needed, reassigned, exempt, stacks, total_of, push_pop)
-    return (vcat(decls, body), total_of)
+    defined = union(Set{Symbol}(kernel.sig.args), values(total_of))
+    return (vcat(decls, agen_drop_undefined_reads(body, defined)), total_of)
 end
 
 # `x = x + 1`, not `x += 1`: cgen_parse_generated ingests plain assignments only, and a counter in initstacks has to reach it
@@ -5686,23 +5774,53 @@ function agen_tier_b_sizing_walk(body, kinds, active_map, value_needed, reassign
     return out
 end
 
+# The sizing pass keeps a statement that reads no array, so it can read a scalar whose only definition read one (`u = y[i]; u = sin(u)`). Its count is an
+# estimate, so such a statement is dropped, a loop with such a header runs once, and both arms of such an `if` count.
+function agen_drop_undefined_reads(stmts, defined::Set{Symbol})
+    out = Any[]
+    missing_in(e) = (reads = Set{Symbol}(); agen_collect_expr_vars!(e, reads); !issubset(reads, defined))
+    for st in stmts
+        if st isa Expr && st.head == :(=) && st.args[1] isa Symbol
+            missing_in(st.args[2]) && continue
+            push!(defined, st.args[1])
+            push!(out, st)
+        elseif st isa Expr && st.head == :for
+            var, range = st.args[1].args
+            missing_in(range) && (range = Expr(:call, :(:), 1, 1))
+            inner = union(defined, [var])
+            body = agen_drop_undefined_reads(st.args[2].args, inner)
+            union!(defined, setdiff(inner, [var]))
+            push!(out, Expr(:for, Expr(:(=), var, range), Expr(:block, body...)))
+        elseif st isa Expr && st.head in (:if, :elseif)
+            arms = Any[Expr(:block, agen_drop_undefined_reads(a isa Expr && a.head == :block ? a.args : Any[a], defined)...) for a in st.args[2:end]]
+            missing_in(st.args[1]) ? foreach(a -> append!(out, a.args), arms) : push!(out, Expr(st.head, st.args[1], arms...))
+        else
+            push!(out, st)
+        end
+    end
+    return out
+end
+
 # ---- Tier B ragged-block table construction (Phase B) ----
 # Builds the per-stack prefix table for one ragged block: one entry per AL iteration holding the cumulative offset before that
 # iteration, plus the block's final total. Replicates AL's own scalar control state (agen_tier_b_block_skeleton) but stops at
 # any nested `:for` -- Phase A's closed-form local_size already covers what's inside a ragged loop. Recurses through `:if`,
 # keeps a scalar assign unless its RHS reads an array, drops every array assign and all `:for` structure.
-function agen_tier_b_block_skeleton(body, kinds)
+# `from` is the index in `body` of the first statement to replay, `to` of the last
+function agen_tier_b_block_skeleton(body, kinds, layout, from = 1, to = length(body))
     out = Any[]
-    for stmt in body
+    for idx in from:to
+        stmt = body[idx]
         if stmt.kind == :assign
             var = stmt.lhs isa Symbol ? stmt.lhs : stmt.lhs.args[1]
-            if kinds[var] in (:scalar_float, :scalar_int) && !agen_expr_reads_array(stmt.rhs, kinds)
+            if kinds[var] in (:scalar_float, :scalar_int) && !agen_expr_reads_array(stmt.rhs, kinds) && agen_replayed(layout, body, idx)
                 push!(out, Expr(:(=), var, stmt.rhs))
             end
         elseif stmt.kind == :if
-            then_inner = agen_tier_b_block_skeleton(stmt.then, kinds)
-            els_inner = agen_tier_b_block_skeleton(stmt.els, kinds)
-            push!(out, emit_if(stmt.cond, then_inner, els_inner))
+            then_inner = agen_tier_b_block_skeleton(stmt.then, kinds, layout)
+            els_inner = agen_tier_b_block_skeleton(stmt.els, kinds, layout)
+            # a condition that reads a value the sizing function does not have is dropped with its empty arms
+            (haskey(layout.bad, (objectid(body), idx)) && isempty(then_inner) && isempty(els_inner)) || push!(out, emit_if(stmt.cond, then_inner, els_inner))
         end
     end
     return out
@@ -5803,7 +5921,7 @@ function agen_tier_b_cond_only_scalars(blk, kinds, relevant, defined_before)
     return sort([v for v in relevant if v in nested && !(v in top) && !(v in defined_before) && haskey(kinds, v) && kinds[v] in (:scalar_int, :scalar_float)]; by = string)
 end
 
-function agen_tier_b_block_stmts(block_id, blk, kinds; defined_before = Set{Symbol}())
+function agen_tier_b_block_stmts(block_id, blk, kinds, layout; defined_before = Set{Symbol}())
     header = blk.header
     # clamped: this table is indexed by agen_pos0(header) + 1, so its length must be the
     # header's ACTUAL trip count -- a negative would be a Vector length, not just a bad sum
@@ -5835,17 +5953,17 @@ function agen_tier_b_block_stmts(block_id, blk, kinds; defined_before = Set{Symb
         v == header.var || push!(decls, Expr(:(=), v, kinds[v] == :scalar_int ? 0 : 0.0))
     end
     split_at = agen_tier_b_split_point(blk.body, relevant)
-    pre_body = split_at === nothing ? blk.body : blk.body[1:split_at - 1]
-    post_body = split_at === nothing ? blk.body[1:0] : blk.body[split_at:end]
+    # the skeleton takes index ranges, not copies: the plan knows a statement by its list and position
+    last_pre = split_at === nothing ? length(blk.body) : split_at - 1
     loop_body = Any[Expr(:(=), Expr(:ref, table_name(s), idx_expr), blk.total_sym[s]) for s in stack_names]
-    append!(loop_body, agen_tier_b_block_skeleton(pre_body, kinds))
+    append!(loop_body, agen_tier_b_block_skeleton(blk.body, kinds, layout, 1, last_pre))
     for v in value_vars
         push!(loop_body, Expr(:(=), Expr(:ref, value_table_name(v), idx_expr), v))
     end
     for s in stack_names
         push!(loop_body, Expr(:(=), blk.total_sym[s], agen_add_exprs(blk.total_sym[s], blk.local_sizes[s])))
     end
-    append!(loop_body, agen_tier_b_block_skeleton(post_body, kinds))
+    append!(loop_body, agen_tier_b_block_skeleton(blk.body, kinds, layout, last_pre + 1, length(blk.body)))
     push!(decls, emit_forloop(header.var, header.lo, header.hi, header.step, loop_body))
     return decls
 end
@@ -5865,14 +5983,14 @@ function agen_tier_b_kernel_skeleton(body, kinds, layout, done = Set{Symbol}())
         end
         if stmt.kind == :assign
             var = stmt.lhs isa Symbol ? stmt.lhs : stmt.lhs.args[1]
-            if kinds[var] in (:scalar_float, :scalar_int) && !agen_expr_reads_array(stmt.rhs, kinds)
+            if kinds[var] in (:scalar_float, :scalar_int) && !agen_expr_reads_array(stmt.rhs, kinds) && agen_replayed(layout, body, idx)
                 push!(out, Expr(:(=), var, stmt.rhs))
             end
         elseif stmt.kind == :for
             key = agen_site_key(body, idx)
             if haskey(layout.block_of, key)
                 block_id = layout.block_of[key]
-                append!(out, agen_tier_b_block_stmts(block_id, layout.blocks[block_id], kinds;
+                append!(out, agen_tier_b_block_stmts(block_id, layout.blocks[block_id], kinds, layout;
                                                       defined_before = Set{Symbol}(e.args[1] for e in out if e isa Expr && e.head == :(=) && e.args[1] isa Symbol)))
             else
                 # A captured term inside this loop nest goes in front of the outermost loop when nothing in the nest changes
@@ -5889,12 +6007,12 @@ function agen_tier_b_kernel_skeleton(body, kinds, layout, done = Set{Symbol}())
                     push!(done, c.sym)
                 end
                 inner = agen_tier_b_kernel_skeleton(stmt.body, kinds, layout, done)
-                push!(out, emit_forloop(stmt.var, stmt.lo, stmt.hi, stmt.step, inner))
+                (haskey(layout.bad, (objectid(body), idx)) && isempty(inner)) || push!(out, emit_forloop(stmt.var, stmt.lo, stmt.hi, stmt.step, inner))
             end
         elseif stmt.kind == :if
             then_inner = agen_tier_b_kernel_skeleton(stmt.then, kinds, layout, done)
             els_inner = agen_tier_b_kernel_skeleton(stmt.els, kinds, layout, done)
-            push!(out, emit_if(stmt.cond, then_inner, els_inner))
+            (haskey(layout.bad, (objectid(body), idx)) && isempty(then_inner) && isempty(els_inner)) || push!(out, emit_if(stmt.cond, then_inner, els_inner))
         end
     end
     for c in caps_here(0)
@@ -5997,12 +6115,10 @@ function agen_site_index(exprs, ectx, key)
         subst = Dict{Symbol,Any}(v => Expr(:ref, Symbol("val_" * string(v) * "_" * string(block_id)), table_idx) for v in blk.value_vars)
         local_offset = agen_substitute_vars(local_offset, subst)
         inner_ctx = ectx.loop_ctx[(blk.depth + 2):end]
-        # agen_local_position's own formula can ALSO reference a
-        # block-local scalar directly -- an inner frame's `hi` is
-        # literally the loop bound symbol (e.g. n, for `for
-        # j = 1:n`) -- so it needs the identical substitution,
-        # not just `local_offset` above.
-        local_position = agen_substitute_vars(agen_local_position(Any[merge(f, (par = false,)) for f in inner_ctx]), subst)
+        # A frame's bounds can read a block-local scalar (`for j = 1:n`), so they take the same substitution. Its variable does
+        # not: a loop may be named like that scalar (`i = t + 1; for j = 1:i` after `for i = 1:n`), and there the name is the loop's.
+        local_position = agen_local_position(Any[merge(f, (par = false, lo = agen_substitute_vars(f.lo, subst), hi = agen_substitute_vars(f.hi, subst),
+                                                           step = agen_substitute_vars(f.step, subst))) for f in inner_ctx])
         # `blk.base[stack]` is the offset this whole block starts at (0, or a prior block's
         # total, for a stack touched by more than one block). The prefix table is only relative
         # to within this block alone, so omitting `base` would make later blocks silently

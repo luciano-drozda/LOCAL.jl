@@ -40,7 +40,7 @@ function aa_check(args::String, body::String)
     rng = Random.Xoshiro(11); n = 4
     ints = Dict{Symbol,Any}(:n => n); values = Dict{Symbol,Any}()
     for a in kernel.sig.args
-        a in (:a, :b, :y) && (values[a] = 0.9 .* (2 .* rand(rng, n) .- 1))
+        a in (:a, :b, :y, :z) && (values[a] = 0.9 .* (2 .* rand(rng, n) .- 1))
         a === :c && (values[a] = 0.8)
         a === :idx && (values[a] = [3, 1, 3, 2])
         a === :perm && (values[a] = [2, 3, 1, 4])

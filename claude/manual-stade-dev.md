@@ -1297,6 +1297,31 @@ derived from a written array, a scalar assigned at several sites) used to give
 generation-time error. The text names the free variables and the two ways out:
 pass the bound as an integer argument, or use `keep_push_pop = true`.
 
+**What the sizing function replays (v0.16.2).** `agen_replay_plan` walks the
+kernel in program order and finds each scalar that `initstacks_*` cannot
+rebuild. A scalar is unknown after an assignment that reads an array or an
+unknown scalar. One case stays known: a single assignment at the top level, from
+arrays that the kernel never writes. In a ragged block, a scalar that a nested
+loop assigns is unknown, because the block replay does not run that loop. The
+plan gives three results:
+
+- `skip`: the assignments that the sizing function leaves out.
+- `bad`: the loop headers and conditions that read an unknown scalar. A header
+  that reads the variable of a loop around it is also bad.
+- `below`: the stacks under a bad header. `agen_layout` refuses the kernel when
+  one of these stacks needs a size.
+
+So a triangular loop is refused, also when its variable is a scalar elsewhere
+in the kernel. The `sizehint!` pass only estimates a capacity.
+`agen_drop_undefined_reads` removes from it each statement that reads a name
+with no definition.
+
+A value table holds one value of a scalar for each ancestor iteration.
+`agen_site_index` puts the table into the bounds of the inner loops only. It
+never puts the table into a loop position, because a loop variable can have the
+name of that scalar. v0.16.1 did, and the gradient was then wrong with no error.
+`validate_stack_sizing.jl` checks these rules.
+
 ### The differential fuzzer (`test/fuzz_int_state.jl`)
 
 `julia fuzz_int_state.jl FIRST LAST [OUTDIR]` builds one random integer-state
@@ -3174,6 +3199,7 @@ julia validate_corpus_gpu.jl             # live device parity -- needs a real GP
 julia validate_exit_codes.jl             # every validator sets the exit code from its checks, seconds (v0.14.3)
 julia validate_random_kernels.jl         # random kernels on fixed seeds, and planted errors, about 13 minutes (v0.15.0)
 julia validate_accum_alias.jl            # accumulations that read their own target array (v0.16.1)
+julia validate_stack_sizing.jl           # stack sizes and positions of keep_push_pop = false (v0.16.2)
 julia random_run.jl 1 500 OUTDIR         # random kernels on the seeds that you choose
 ```
 
@@ -3368,7 +3394,11 @@ This work also found a defect of the GPU stage: a loop that writes one element f
 
 **v0.16.0: the tester writes harder kernels.** Its kernels now have carried values, loop nests, index forms that make two iterations reach one element, integer counters and swaps, assigned arguments, data-dependent branches and `while` loops. A run is only as good as its shapes: the first set passed, and it did not see the fusion defect of v0.13.0 when that defect was put back. `validate_random_kernels.jl` now puts back that defect and the one of v0.13.1, and the tester must see both. Add a planted error when you add a proof or a guard that the tester should cover.
 
-**Open defects found by the tester (v0.16.0).** Each has one small kernel: the fixed one is in `test/random-corpus/`, and the open ones are in `test/random-defects/` with their failing rows in `random_known.tsv`. Other validators walk every `*-corpus` directory, so a kernel that does not work yet must not be in one. The worst one is fixed in v0.16.1. The other two stop with an error, with `keep_push_pop = false` only.
+**Open defects found by the tester (v0.16.0).** Each has one small kernel: the fixed one is in `test/random-corpus/`, and the open ones are in `test/random-defects/` with their failing rows in `random_known.tsv`. Other validators walk every `*-corpus` directory, so a kernel that does not work yet must not be in one. The worst one is fixed in v0.16.1. The other two are fixed in v0.16.2.
+
+**v0.16.2: stack sizes under `keep_push_pop = false`.** Two random kernels stopped with an error: `initstacks_*` replayed half of the assignments of a local scalar, or a scalar had the name of a loop variable. The second mechanism could also give a wrong gradient with no error. See IV.11 for the rules.
+
+**Open defect (found in v0.16.2): two nested loops with reassigned bounds.** The forward sweep pushes the trip count of each such loop before the loop. The backward sweep of the outer loop then pops a trip count of the inner loop. The gradient is wrong with no error, with default flags. The kernel is `test/random-defects/two_retired_bounds_nested.jl`. v0.16.1 has the same error.
 
 **v0.16.1: an accumulation that reads its own target array.** `a[i] = a[i] + a[1] * b[i]` gave a wrong adjoint and HVP with no error. The reverse sweep read `ab[i]` again after it updated `ab[1]`, and the two are one element at `i = 1`. It now reads a copy of `ab[i]`. The same error occurred with a gathered index (`a[j]` with `j = idx[i]`), with a sum into one element (`y[1] = y[1] + y[i] * b[i]`) and with a scatter that reads its target. `validate_accum_alias.jl` checks these shapes. The HVP check of the other validators compares with the adjoint, so it could not see the error.
 

@@ -1,6 +1,6 @@
 # Implementation plan: random-kernel tester for STADE
 
-Status: steps 1 to 3 are done (v0.16.0). The wrong gradient that step 3 found is fixed (v0.16.1). Steps 4 to 7 are not started.
+Status: steps 1 to 3 are done (v0.16.0). The wrong gradient that step 3 found is fixed (v0.16.1), and its two crashes are fixed (v0.16.2). The fix of the crashes found one more wrong gradient, which is open. Steps 4 to 7 are not started.
 
 ## 1. Goal
 
@@ -134,18 +134,22 @@ A long run uses new seeds on `rome`. The number of parallel processes must fit t
 
 ### Defects found in step 3
 
-One run of 16000 seeds on `rome` kept 14971 kernels. It found two crashes. The reduction of one crash gave a third defect. The first row is fixed in v0.16.1. The two crashes are still open. Their kernels are in `test/random-defects/`, because other validators walk every `*-corpus` directory and expect each kernel to work.
+One run of 16000 seeds on `rome` kept 14971 kernels. It found two crashes. The reduction of one crash gave a third defect. The first row is fixed in v0.16.1. The next two rows are fixed in v0.16.2. An open defect keeps its kernel in `test/random-defects/`, because other validators walk every `*-corpus` directory and expect each kernel to work.
 
 | Kernel | Result | Configurations |
 |---|---|---|
 | `accumulation_reads_its_target` | Wrong gradient with no error | All adjoint, split and HVP, with default flags too |
 | `sizing_replays_half_a_local` | `UndefVarError` in `initstacks_*` | `keep_push_pop = false` |
 | `loop_variable_is_also_a_scalar` | `BoundsError` in the adjoint | `keep_push_pop = false` |
+| `two_retired_bounds_nested` | Wrong gradient with no error, open | Default flags, and `keep_push_pop = false` with an outer loop |
 
 - The wrong gradient is present in v0.10.0 and in v0.12.0. No kernel of `val-corpus/` or `benchmarks/` has this shape with an index that can be equal to the target.
 - The HVP check cannot see it, because its reference is the adjoint. A comparison with the primal showed that the HVP is wrong.
 - v0.16.1 fixes the wrong gradient, and the generator now writes this shape (feature `self_read`). `validate_accum_alias.jl` is the regression test. It compares the HVP with differences of the tangent, not with the adjoint.
-- A related point, not counted as a defect: `keep_push_pop = false` refuses some kernels whose stack sizes do not depend on the named scalar.
+- `keep_push_pop = false` now refuses `loop_variable_is_also_a_scalar`, because its inner loop is triangular.
+- The loop variable defect also gave a wrong gradient with no error, when a saved value had the name of a loop variable. The 16000 seeds did not write this shape. The generator now writes it (feature `loopvar_scalar`).
+- `validate_stack_sizing.jl` is the regression test of the two crashes.
+- The last row of the table has two nested loops, and each one has a reassigned bound. No seed wrote this shape. It was found by hand in v0.16.2.
 
 ## 11. Acceptance test
 
