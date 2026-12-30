@@ -3197,7 +3197,7 @@ julia validate_battle_random.jl          # 200 random nests, four modes, against
 julia validate_battle_while.jl           # 200 random while bodies, against battle_known_while.tsv if it exists (v0.14.1)
 julia validate_corpus_gpu.jl             # live device parity -- needs a real GPU
 julia validate_exit_codes.jl             # every validator sets the exit code from its checks, seconds (v0.14.3)
-julia validate_random_kernels.jl         # random kernels on fixed seeds, and planted errors, about 13 minutes (v0.15.0)
+julia validate_random_kernels.jl         # random kernels on fixed seeds, and planted errors, about 21 minutes (v0.15.0)
 julia validate_accum_alias.jl            # accumulations that read their own target array (v0.16.1)
 julia validate_stack_sizing.jl           # stack sizes and positions of keep_push_pop = false (v0.16.2)
 julia validate_stack_order.jl            # order of the saved values of nested loops (v0.16.3)
@@ -3405,3 +3405,6 @@ This work also found a defect of the GPU stage: a loop that writes one element f
 
 **v0.14.4: a dead sabotage run is not a catch.** `sab_read` counted any run that failed as caught, also a process that was killed. Such a run proves nothing about the guard. A run with no Julia error and no `FAIL` line now runs once more. A second death gives `RESULT 0`, so the case is not caught. A run that stops with a Julia error is still a catch. The sabotage checks of `validate_array_snapshot`, `checkpoint_gpu_cpu`, `checkpoint_hvp`, `if_nesting`, `liveout` and `remat` start their own processes and do not have this rule.
 
+**v0.17.0: the tester checks the GPU code.** For each random kernel, `random_lib.jl` now also builds the CUDA adjoint and HVP and runs them on `test/ownership_shim.jl`, the CPU shim. An element that two threads share gives `ownership`. A wrong value gives `gpu_fd`, `state` or `gpu_hvp_fd`. `validate_random_kernels.jl` plants two shared writes and two wrong values, and each one must be seen. The shim now has `active_mask()`, which returns 0: the warp-atomic helpers then take their plain atomic. The check covers kernels that accept `keep_push_pop = false`, and it does not replace a V100 run. When the primal itself writes one element from two iterations, the result is `shared_primal` and not a failure. STADE runs a flattened loop as one thread for each iteration, also when a plain write collides (`a[i + j - 1] = …`). The values then depend on the thread order, and STADE gives no error.
+
+**Open defect (v0.17.0): a saved value turns an addition into a plain store on the GPU.** A flattened loop adds to `y[i]` (a row sum), and an earlier statement reads `y` nonlinearly. The adjoint saves the old `y[i]` in the kernel that adds to it, so the atomic add becomes a plain store. Two threads of one row then lose updates, and the gradient is wrong with no error. On a V100 the error was 23% with 64 threads. The CPU code is correct. Until the fix, write such a sum as two nested loops. The kernel is `test/random-defects/flat_row_sum_saves_its_target.jl`.

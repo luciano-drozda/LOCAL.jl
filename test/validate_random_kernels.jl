@@ -3,6 +3,7 @@
 # The random-kernel tester on fixed seeds (random_lib.jl, random_run.jl), and the proof that it can fail: planted errors in copies of STADE.jl.
 #   - campaign: the failures of the fixed seeds equal the rows of random_known.tsv. A new row fails, and so does a row that no longer appears.
 #     Every shape and modifier of rk_wanted() appears in an accepted kernel, and every configuration has a kernel that passes.
+#   - shared: a primal that writes one element from two iterations gives `shared_primal` on the GPU code, not a failure.
 #   - corpus: the kernels that the tester found, kept by hand. Each one of random-corpus/ (fixed) passes, and each one of random-defects/ (open) fails as its
 #     rows of random_known.tsv say. The other validators walk every *-corpus directory, so a kernel that does not work yet must not be in one.
 #   - runner: a process that dies gives `died` for its seed.
@@ -50,7 +51,18 @@ function rk_fixed_seeds(n::Int)
     return seeds
 end
 
-function validate_random_kernels(; n::Int = 60, phases = (:campaign, :corpus, :runner, :sabotage))
+# a flattened loop whose plain write collides: `i + j - 1` is one element for several `k`
+rk_colliding() = Base.remove_linenums!(:(function rk(a, y, n, m)
+    for k = 1:n * m
+        i = div(k - 1, m) + 1
+        j = mod(k - 1, m) + 1
+        p = i + j - 1
+        a[p] = y[k] * y[k]
+    end
+    return nothing
+end))
+
+function validate_random_kernels(; n::Int = 60, phases = (:campaign, :corpus, :shared, :runner, :sabotage))
     bad = 0
     check(ok, msg) = (println(rpad(ok ? "ok" : "FAIL", 6), msg); ok || (bad += 1))
     if :campaign in phases
@@ -66,7 +78,7 @@ function validate_random_kernels(; n::Int = 60, phases = (:campaign, :corpus, :r
         absent = [s for s in string.(rk_wanted()) if get(c.features, s, 0) == 0]
         check(isempty(absent), "every feature appears in an accepted kernel" * (isempty(absent) ? "" : ": not $(join(absent, ", "))"))
         passed = Set(x.config for x in c.rows if x.result === :ok)
-        check(length(passed) == 10, "each of the 10 configurations passes on some kernel ($(length(passed)) do)")
+        check(length(passed) == 14, "each of the 14 configurations passes on some kernel ($(length(passed)) do)")
     end
     if :corpus in phases
         println("-- corpus")
@@ -75,6 +87,13 @@ function validate_random_kernels(; n::Int = 60, phases = (:campaign, :corpus, :r
         check(isempty(fresh), "no new failure in the adopted kernels" * (isempty(fresh) ? "" : ": $fresh"))
         check(isempty(gone), "every known defect is still there ($(length(unique(first.(known)))) kernels)" *
               (isempty(gone) ? "" : ": fixed? remove $gone from random_known.tsv"))
+    end
+    if :shared in phases
+        println("-- shared")
+        ex = rk_colliding()
+        r = Base.invokelatest(rk_check, ex, 1)
+        gpu = [x.result for x in r.rows if startswith(x.config, "gpu")]
+        check(gpu == fill(:shared_primal, 4) && !rk_failed(r), "a primal with a colliding plain write: the 4 GPU configurations say shared_primal ($gpu)")
     end
     lib = joinpath(@__DIR__, "random_lib.jl")
     real = joinpath(rk_root(), "src", "STADE.jl")
@@ -93,6 +112,10 @@ function validate_random_kernels(; n::Int = 60, phases = (:campaign, :corpus, :r
         tangent = [(:tangent, true, false)]
         fusion = [(:adjoint, true, false), (:adjoint, true, true)]
         second = [(:adjoint, true, false), (:hvp, true, false)]
+        device = [(:gpu, false, false)]
+        device_second = [(:adjoint, false, false), (:gpu_hvp, false, false)]
+        halved = ("function cgen_atomic_add(backend, target, other)\n",
+                  "function cgen_atomic_add(backend, target, other)\n    other = Expr(:call, :*, 0.5, other)\n")
         # each case names the check that must see it, and a seed that did when the case was written: it is tried first
         cases = [
             ("the derivative of sin has the wrong sign", "return [Expr(:call, :cos, args[1])]", "return [der_neg(Expr(:call, :cos, args[1]))]",
@@ -108,6 +131,13 @@ function validate_random_kernels(; n::Int = 60, phases = (:campaign, :corpus, :r
              "function ii_iterations_independent(kernel_body, stmt, only = nothing)\n    return true\n", "adjoint_fd", fusion, 116),
             ("an integer read before its block assigns it is not restored", "get(kinds, v, :none) == :scalar_int && push!(unsafe, v)", "nothing",
              "adjoint_fd", [(:adjoint, true, false)], 7),
+            # the GPU code: two planted shared writes, and two wrong values without one
+            ("an atomic add of the GPU code is a plain add", "function cgen_atomic_add(backend, target, other)\n",
+             "function cgen_atomic_add(backend, target, other)\n    return Expr(:(+=), target, other)\n", "ownership", device, 6),
+            ("the GPU code sees no overlap between the writes of two threads", "function cgen_race_write_arrays(body::Vector{NamedTuple}, thread_var::Symbol)\n",
+             "function cgen_race_write_arrays(body::Vector{NamedTuple}, thread_var::Symbol)\n    return Set{Symbol}()\n", "ownership", device, 89),
+            ("an atomic add of the GPU code adds half", halved..., "gpu_fd", device, 6),
+            ("an atomic add of the GPU HVP adds half", halved..., "gpu_hvp_fd", device_second, 6),
         ]
         mktempdir() do tmp
             for (label, old, new, oracle, configs, hint) in cases

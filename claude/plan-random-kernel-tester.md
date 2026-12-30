@@ -1,6 +1,6 @@
 # Implementation plan: random-kernel tester for STADE
 
-Status: steps 1 to 3 are done (v0.16.0). The wrong gradient that step 3 found is fixed (v0.16.1), and its two crashes are fixed (v0.16.2). The work on the crashes found one more wrong gradient, which is fixed (v0.16.3). Steps 4 to 7 are not started.
+Status: steps 1 to 3 are done (v0.16.0). The wrong gradient that step 3 found is fixed (v0.16.1), and its two crashes are fixed (v0.16.2). The work on the crashes found one more wrong gradient, which is fixed (v0.16.3). Step 4, the `ownership` oracle, is done (v0.17.0). It found one defect in the GPU code, which is open. Steps 5 to 7 are not started.
 
 ## 1. Goal
 
@@ -61,6 +61,8 @@ The generator records which features each kernel has. A run fails if a feature a
 | `hvp_fd` | HVP | Central differences of the generated adjoint. |
 | `state` | adjoint, split adjoint | Every value that the primal gives each array element (see below). |
 | `ownership` | GPU code, `:cuda` | The CPU shim: no element depends on the order of the threads. |
+| `gpu_fd`, `state` | GPU adjoint | The same references as `adjoint_fd` and `state`, on the CPU shim. |
+| `gpu_hvp_fd` | GPU HVP | Central differences of the CPU adjoint. |
 
 The adjoint does not leave each array at the final value of the primal. The reverse sweep pops saved values back. An element can end at its input, at an intermediate value or at its final value. The `state` oracle accepts each of these. It fails when an element holds any other value.
 
@@ -80,6 +82,7 @@ Each pair of kernel and configuration gets one result.
 | `crash` | STADE or the generated code stops with an unlisted error. | Yes |
 | `died` | The process gives no result. | Yes |
 | `no_signal` | The primal changes no value. | Discard |
+| `shared_primal` | Two threads share an element of an array that the primal itself writes twice. | No, but the tester counts it |
 | `invalid` | The primal itself stops with an error. | Generator defect |
 
 The file `test/random_known.tsv` lists the failures that are known and not yet fixed. A new row fails the test. A row that no longer appears also fails the test, so that the file stays correct.
@@ -98,6 +101,7 @@ The tester writes the small kernel, its input and the failed oracle to one file.
 | `test/random_run.jl` | Command line: `FIRST_SEED LAST_SEED OUTDIR`. |
 | `test/validate_random_kernels.jl` | Fixed seeds for the suite. Sets its exit code. |
 | `test/random_known.tsv` | Known failures and refusal reasons. |
+| `test/ownership_shim.jl` | The CPU shim that runs the CUDA code. |
 | `test/random-corpus/`, `test/random-defects/` | Adopted kernels: fixed ones and open ones. |
 
 `src/STADE.jl` does not change in this plan. Each defect that the tester finds gets its own change.
@@ -153,6 +157,63 @@ One run of 16000 seeds on `rome` kept 14971 kernels. It found two crashes. The r
 - Two nested `while` loops that carry one integer had the same error. It was found by hand in v0.16.3.
 - The generator now writes both shapes (features `nested_bounds` and `nested_while`), and each one shows the error of v0.16.2. `validate_stack_order.jl` is the regression test.
 
+### Results of step 4
+
+- Each kernel now runs in 14 configurations. The 4 new ones are the GPU adjoint and the GPU HVP, each with and without `fuse_ii_loops`. They use `keep_push_pop = false`, which is the only GPU form.
+- The CPU shim runs the CUDA code in two thread orders. Half of the seeds use the default options of `stade_gpu`. The other half set each size limit to its lowest value.
+- When fusion gives the same code, that code runs once.
+- The shim cannot run the warp-atomic helpers. It now reports that no warp is fully active, so each helper takes its plain atomic.
+- Each of four planted errors makes its oracle fail: two shared writes (`ownership`) and two wrong values (`gpu_fd` and `gpu_hvp_fd`).
+- The GPU check makes a batch of 50 seeds about two times slower (133 s to 268 s on 2 cores).
+- One run of 16000 seeds on `rome` kept 15030 kernels. Of them, 7720 accept `keep_push_pop = false`. For the GPU adjoint, 7599 were `ok`, 106 were `shared_primal` and 15 were `wrong`. It found no crash and no wrong value. The run took 53 minutes.
+- All 15 `wrong` kernels have the open defect below. A script checked the generated code of each one.
+- A scan of `val-corpus/`, the other corpora and `benchmarks/` found the code pattern of the defect in five kernels. By inspection, the index of each one is one-to-one. The scan read 426 GPU adjoints.
+- The passes for large arrays run seldom or never on these kernels. These passes are the contraction, row-block, column-block and cuBLAS passes. `validate_ownership.jl` still has to cover them.
+
+### Open defect found in step 4: a saved value turns an addition into a plain store
+
+```julia
+for i = 1:n
+    a[i] = a[i] + y[i] * y[i]      # reads y, so the adjoint must restore it
+end
+for k = 1:n * m
+    i = div(k - 1, m) + 1
+    y[i] = y[i] + b[k] * b[k]      # a row sum in one flattened loop
+end
+for i = 1:n
+    s[1] = s[1] + y[i] * y[i]
+end
+```
+
+- The kernel obeys `skill-stade`: the addition does not depend on the order of the threads.
+- The CPU code is correct.
+- The CUDA adjoint saves the old `y[i]` in the kernel that adds to it. The kernel then holds `t = y[i]`, a store of `t` to the stack, and `y[i] = t + …`. The atomic add is lost.
+- On a V100, the gradient of the row sum above was wrong by 23% at `n = m = 8`, with no error. The same sum as two nested loops matched the CPU to 2e-16.
+- A variant with the index `i + j - 1` and `n = m = 64` was wrong by 93%.
+- The row sum `y[i]` and the index `i + j - 1` have the defect. The column sum `y[j]`, two nested loops and the index `(i - 1) * m + j` do not.
+- It occurs only when the adjoint saves the target, so when an earlier statement reads `y` nonlinearly.
+- The kernel is `test/random-defects/flat_row_sum_saves_its_target.jl`. STADE is not changed yet.
+
+### Finding of step 4: a flattened loop with a colliding plain write
+
+```julia
+for k = 1:n * m
+    i = div(k - 1, m) + 1
+    j = mod(k - 1, m) + 1
+    p = i + j - 1
+    a[p] = y[k] * y[k]
+end
+```
+
+- Several values of `k` give the same `p`. The last one must win.
+- The CPU code is correct.
+- The CUDA code runs one thread for each `k`. The values of the primal and of the gradient then depend on the order of the threads. STADE gives no error.
+- The same applies to `p = (i - 1) * 2 + j` when `m > 2`.
+- STADE does this on purpose. It cannot prove that the usual layout `(i - 1) * m + j` has no collision, so it trusts each plain write (comment above `cgen_race_write_arrays`).
+- Such a kernel breaks rule 2 of `skill-stade`, because its iterations are not independent. STADE runs `a[div(i - 1, 2) + 1] = …` in one thread.
+- The tester detects this case with no help from STADE: it runs the primal and records each plain write. It then reports `shared_primal`.
+- Decision for you: keep the trust, or make STADE run a loop in one thread when its index is provably not one-to-one (`i + j - 1`, or a literal stride). The second choice does not cover each case.
+
 ## 11. Acceptance test
 
 A tester that never fails proves nothing. The repository history gives four real defects. The tester runs against each old `src/STADE.jl` through the variable `STADE_SRC`.
@@ -172,7 +233,7 @@ If the tester misses a defect, the grammar or an oracle is too weak. Correct it 
 |---|---|
 | False alarms from finite differences | Inputs stay away from thresholds. Two step sizes must agree for the primal. |
 | Too many refusals, so that little is tested | Report the refusal rate for each feature. Change the grammar when a feature is almost always refused. |
-| The shim differs from a real GPU | The shim checks ownership only. A later V100 run can check values of a sample. |
+| The shim differs from a real GPU | The shim runs one thread at a time and no warp helper. A later V100 run can check a sample. |
 | The shim or a validator does not work with an old version | Keep the harness outside `src/`. Record each version that it cannot load. |
 | Generated functions use much memory in one process | Start a new process after a fixed number of seeds. |
 
@@ -188,5 +249,5 @@ If the tester misses a defect, the grammar or an oracle is too weak. Correct it 
 Each decision has a default. Work can start with the defaults.
 
 1. **GPU scope.** Default: the ownership check on the CPU shim, and no V100 run.
-2. **Suite cost.** Default: the fixed seeds stay below 10 minutes on one core. After step 3 the whole test takes 12 to 13 minutes. The planted errors take more than half of that time.
+2. **Suite cost.** Default: the fixed seeds stay below 10 minutes on one core. After step 4 the whole test takes about 21 minutes on 2 cores. It took 30 minutes on `rome` with all tests in parallel.
 3. **Found defects.** Default: the tester records each defect in `random_known.tsv`, and I report it before I fix it.

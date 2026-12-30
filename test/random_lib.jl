@@ -5,6 +5,9 @@
 # A kernel is a sequence of one to three blocks over shared arrays, so that loops interact (a later block writes what an earlier one reads).
 using Random
 
+# the CPU stand-in for CUDA.jl that runs the GPU code (it needs STADE in Main). Loaded here so that its methods exist before any caller runs
+isdefined(Main, :CUDA) || Base.include(Main, joinpath(@__DIR__, "ownership_shim.jl"))
+
 rk_pick(rng, v) = v[rand(rng, 1:length(v))]
 
 # level 1 of the plan: order-free loops. Levels 2 and 3: carried values, harder indices, integer state, branches, `while`
@@ -408,9 +411,11 @@ end
 rk_configs() = vcat([(:tangent, true, false)],
                     [(:adjoint, kpp, fuse) for kpp in (true, false) for fuse in (false, true)],
                     [(:hvp, kpp, fuse) for kpp in (true, false) for fuse in (false, true)],
-                    [(:split, false, false)])
+                    [(:split, false, false)],
+                    [(mode, false, fuse) for mode in (:gpu, :gpu_hvp) for fuse in (false, true)])
 
-rk_name(cfg) = cfg[1] in (:tangent, :split) ? String(cfg[1]) : string(cfg[1], cfg[2] ? "" : " nopp", cfg[3] ? " fuse" : "")
+rk_name(cfg) = cfg[1] in (:tangent, :split) ? String(cfg[1]) :
+               string(cfg[1], cfg[2] || cfg[1] in (:gpu, :gpu_hvp) ? "" : " nopp", cfg[3] ? " fuse" : "")     # GPU code is always `nopp`
 
 # the documented refusals. Any other error is a crash
 rk_refusals() = ["must be restored", "no trip count", "cannot size the stacks"]
@@ -574,12 +579,134 @@ function rk_check_split(out, kernel, ref, ints, values, mod)
     return (:ok, "", "")
 end
 
+# ---- the GPU code, run on the CPU shim ----
+
+# the options of stade_gpu: none, so what a user gets; or each size limit at its lowest, so that the passes for large arrays act on a small one
+rk_gpu_options(small::Bool) = small ? (split_reduce = 4, split_min_inner = 0, split_max_out = 10^9, contraction = 1, row_block = 1, col_block = 1,
+                                       coarsen = 2, coarsen_min = 0, coarsen_fill = 0, reduction_threshold = 0) : NamedTuple()
+
+# the CUDA host functions of an adjoint or an HVP, in a module of their own
+function rk_gpu_build(gen_expr, init_expr, small::Bool)
+    backend = STADE.cgen_backend_cuda(); opts = rk_gpu_options(small)
+    pinit = STADE.stade_gpu(init_expr, backend; opts...)
+    pgen = STADE.stade_gpu(gen_expr, backend; init_hosts = Dict{Symbol,Expr}(pinit.host.args[1].args[1] => pinit.host), opts...)
+    host = STADE.cgen_shrink_stacks(pinit.host, pgen.dead_stacks, pgen.compact_stacks)
+    mod = Module(:RandomGpu)
+    Core.eval(mod, :(using Main.CUDA; const CuArray = CUDA.TArray))
+    foreach(x -> Core.eval(mod, x), vcat(pinit.helpers, pgen.helpers, pinit.kernels, Expr[host], pgen.kernels, Expr[pgen.host]))
+    return (init = Core.eval(mod, host.args[1].args[1]), gen = Core.eval(mod, pgen.host.args[1].args[1]))
+end
+
+rk_to_device(v) = v isa AbstractArray ? Main.CUDA.TArray(Array(v)) : v
+rk_to_host(v) = v isa Main.CUDA.TArray ? Array(v) : v
+
+# runs a built function: `args` are the host values of the kernel arguments. Returns (the arguments after the run, the return value)
+function rk_gpu_call(fns, stack_names, ints, vals, args)
+    stacks = STADE.val_init_stacks(fns.init, Any[rk_to_device(haskey(ints, n) ? ints[n] : deepcopy(vals[n])) for n in stack_names])
+    call = Any[rk_to_device(a) for a in args]
+    ret = Base.invokelatest(fns.gen, call..., stacks...)
+    return (Any[rk_to_host(a) for a in call], ret)
+end
+
+# The arrays in which two iterations of one run of a loop plain-write one element, so that the primal's own result depends on their order. An addition
+# into the element is not a plain write. The primal runs here with every plain write recorded: STADE takes no part in this
+function rk_primal_shares(expr::Expr, args::Vector{Symbol}, ints, values)
+    log = Dict{Any,Tuple{Int,Int}}(); shared = Set{Symbol}(); count = Ref(0)
+    tick() = (count[] += 1)
+    function note(name, at, run, it)
+        old = get(log, (name, at), nothing)
+        old !== nothing && old[1] == run && old[2] != it && push!(shared, name)
+        log[(name, at)] = (run, it)
+        return nothing
+    end
+    adds(lhs, rhs) = rhs isa Expr && rhs.head === :call && ((rhs.args[1] === :+ && lhs in rhs.args[2:end]) || (rhs.args[1] === :- && rhs.args[2] == lhs))
+    function walk(e, loop)
+        e isa Expr || return e
+        if e.head in (:for, :while)
+            run = gensym(:run); it = gensym(:it)
+            body = Expr(:block, :($it = $tick()), walk(e.args[2], (run, it)))
+            return Expr(:block, :($run = $tick()), Expr(e.head, e.args[1], body))
+        end
+        plain = (e.head === :(=) && !adds(e.args[1], e.args[2])) || e.head in (:(*=), :(/=), :(^=))
+        if loop !== nothing && plain && e.args[1] isa Expr && e.args[1].head === :ref
+            lhs = e.args[1]
+            return Expr(:block, :($note($(QuoteNode(lhs.args[1])), ($(lhs.args[2:end]...),), $(loop[1]), $(loop[2]))), e)
+        end
+        return Expr(e.head, Any[walk(a, loop) for a in e.args]...)
+    end
+    f = Core.eval(Module(:RandomPrimal), walk(expr, nothing))
+    Base.invokelatest(f, Any[haskey(ints, a) ? ints[a] : deepcopy(values[a]) for a in args]...)
+    return shared
+end
+
+# `run()` under two thread orders, with the shim's record of every access. Returns (:ok, "", "") or the first failure: a shared element, or `run`'s own.
+# A shared element of an array in `primal`, or of its derivative arrays, is the primal's own: `:shared_primal`, and no value is compared
+function rk_gpu_orders(run, seed::Int, primal::Set{Symbol})
+    own = Set(string(a, suffix) for a in primal for suffix in ("", "b", "d", "bd"))
+    shim = Main.CUDA
+    shim.RNG[] = Random.Xoshiro(seed)
+    for order in (:ascending, :shuffled)
+        shim.ORDER[] = order
+        empty!(shim.VIOLATIONS)
+        outcome = try run() finally shim.ORDER[] = :ascending end
+        if !isempty(shim.VIOLATIONS)
+            others = [v for v in shim.VIOLATIONS if !(string(v.array) in own)]
+            v = first(isempty(others) ? shim.VIOLATIONS : others)
+            detail = "$(v.kind) on `$(v.array)` in $(v.kernel), element $(v.example_index), $(order) order"
+            return (isempty(others) ? :shared_primal : :wrong, "ownership", detail)
+        end
+        outcome[1] === :ok || return (outcome[1], outcome[2], "$(outcome[3]), $(order) order")
+    end
+    return (:ok, "", "")
+end
+
+function rk_check_gpu(out, kernel, ref, ints, values, seed::Int, small::Bool, primal::Set{Symbol})
+    fns = rk_gpu_build(out.adjoint, out.initstacks, small)
+    names = Symbol[a for a in out.initstacks.args[1].args[2:end]]
+    return rk_gpu_orders(seed, primal) do
+        vals = STADE.val_unflatten(kernel, ints, values, ref.x0)
+        bars = STADE.val_unflatten(kernel, ints, values, copy(ref.w))
+        call, ret = rk_gpu_call(fns, names, ints, vals, STADE.val_adjoint_call_args(kernel.sig, ints, vals, bars, ()))
+        gradient, primal = rk_unpack(kernel.sig, call, ret)
+        g = STADE.val_flatten(kernel, gradient)
+        rk_close(g, ref.gradient, 1e-6, 1e-5) || return (:wrong, "gpu_fd", rk_gap(g, ref.gradient))
+        rk_state_ok(ref, primal) || return (:wrong, "state", "an array element holds a value that the primal never gave it")
+        return (:ok, "", "")
+    end
+end
+
+# the reference is a difference of the CPU adjoint of the same flags
+function rk_check_gpu_hvp(out, adj, kernel, ref, ints, values, mod, seed::Int, small::Bool, primal::Set{Symbol})
+    fn = Core.eval(mod, adj.adjoint); init = Core.eval(mod, adj.initstacks)
+    anames = Symbol[a for a in adj.initstacks.args[1].args[2:end]]
+    grad(x) = STADE.val_flatten(kernel, rk_run_adjoint(fn, init, anames, kernel, ints, values, x, ref.w)[1])
+    want = (grad(ref.x0 .+ ref.h .* ref.v) .- grad(ref.x0 .- ref.h .* ref.v)) ./ (2 * ref.h)
+    fns = rk_gpu_build(out.hvp, out.initstacks, small)
+    names = Symbol[a for a in out.initstacks.args[1].args[2:end]]
+    return rk_gpu_orders(seed, primal) do
+        sig = kernel.sig
+        vals = STADE.val_unflatten(kernel, ints, values, ref.x0)
+        args = STADE.val_hvp_call_args(sig, ints, vals, STADE.val_unflatten(kernel, ints, values, copy(ref.w)),
+                                       STADE.val_unflatten(kernel, ints, values, copy(ref.v)), STADE.val_zeros_like(kernel, values), ())
+        call, ret = rk_gpu_call(fns, names, ints, vals, args)
+        # the second derivatives come after the adjoint's own arguments: a (tangent, result) pair for each float argument
+        floats = [a for a in sig.args if sig.kinds[a] in (:scalar_float, :array_float)]
+        lead = length(sig.args) + length(floats)
+        scalars = [a for a in sig.args if sig.kinds[a] === :scalar_float]
+        hv = Dict{Symbol,Any}(a => sig.kinds[a] === :scalar_float ? ret[2 * findfirst(==(a), scalars)] : call[lead + 2i] for (i, a) in enumerate(floats))
+        flat = STADE.val_flatten(kernel, hv)
+        rk_close(flat, want, 1e-5, 1e-4) || return (:wrong, "gpu_hvp_fd", rk_gap(flat, want))
+        return (:ok, "", "")
+    end
+end
+
 # STADE's own call for one configuration
 function rk_generate(cfg, expr)
     mode, kpp, fuse = cfg
     mode === :tangent && return STADE.stade_tangent(expr)
     mode === :adjoint && return STADE.stade_adjoint(expr; keep_push_pop = kpp, fuse_ii_loops = fuse)
-    mode === :hvp && return STADE.stade_hvp(expr; keep_push_pop = kpp, fuse_ii_loops = fuse)
+    mode in (:hvp, :gpu_hvp) && return STADE.stade_hvp(expr; keep_push_pop = kpp, fuse_ii_loops = fuse)
+    mode === :gpu && return STADE.stade_adjoint(expr; keep_push_pop = kpp, fuse_ii_loops = fuse)
     return STADE.stade_adjoint_split(expr)
 end
 
@@ -602,6 +729,8 @@ function rk_check(expr::Expr, seed::Int; configs = rk_configs(), features = Set{
     status, ref = rk_reference(seed, kernel, k.expr, ints, values, mod)
     status === :ok || return none(status, ref)
     rows = NamedTuple[]; jv = nothing; adjoints = Dict{Tuple{Bool,Bool},Any}()
+    primal = any(c -> c[1] in (:gpu, :gpu_hvp), configs) ? rk_primal_shares(k.expr, kernel.sig.args, ints, values) : Set{Symbol}()
+    ran = Dict{Symbol,Any}()      # per GPU mode: the code that ran last and its outcome. Fusion often gives the same code, which then runs once
     for cfg in configs
         mode, kpp, fuse = cfg
         out = try
@@ -623,8 +752,23 @@ function rk_check(expr::Expr, seed::Int; configs = rk_configs(), features = Set{
                 reference = get(adjoints, (kpp, fuse), get(adjoints, (true, fuse), nothing))
                 reference === nothing && (push!(rows, rk_row(cfg, :no_reference)); continue)
                 result, oracle, detail = rk_check_hvp(out, reference, kernel, ref, ints, values, mod)
-            else
+            elseif mode === :split
                 result, oracle, detail = rk_check_split(out, kernel, ref, ints, values, mod)
+            else
+                # half of the seeds take the default options
+                small = iseven(seed)
+                reference = get(adjoints, (kpp, fuse), nothing)
+                mode === :gpu_hvp && reference === nothing && (push!(rows, rk_row(cfg, :no_reference)); continue)
+                code = Base.remove_linenums!(deepcopy(Expr(:block, out.initstacks, mode === :gpu ? out.adjoint : out.hvp)))
+                last = get(ran, mode, nothing)
+                if last !== nothing && last[1] == code
+                    result, oracle, detail = last[2]
+                elseif mode === :gpu
+                    result, oracle, detail = rk_check_gpu(out, kernel, ref, ints, values, seed, small, primal)
+                else
+                    result, oracle, detail = rk_check_gpu_hvp(out, reference, kernel, ref, ints, values, mod, seed, small, primal)
+                end
+                ran[mode] = (code, (result, oracle, detail))
             end
             push!(rows, rk_row(cfg, result, oracle, detail))
         catch e

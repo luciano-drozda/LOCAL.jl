@@ -19,7 +19,7 @@
 # commutes. Each launch is its own scope (a kernel boundary is a barrier).
 #
 # Only what the generator emits is implemented: `@cuda threads=.. blocks=.. f(..)`,
-# `threadIdx/blockIdx/blockDim().x`, `CUDA.@atomic a[i..] += v`,
+# `threadIdx/blockIdx/blockDim().x`, barriers, shared memory, `shfl_down_sync`, `shfl_xor_sync`, `CUDA.@atomic a[i..] += v`,
 # `CUDA.@allowscalar`, `CUDA.allowscalar`, `CUDA.CUBLAS.gemm!` and `CuArray` as a constructor.
 # Anything else fails loudly instead of being guessed at.
 
@@ -27,7 +27,7 @@ module CUDA
 
 using Random
 
-export @cuda, threadIdx, blockIdx, blockDim, gridDim, CuDynamicSharedArray, sync_threads
+export @cuda, threadIdx, blockIdx, blockDim, gridDim, CuDynamicSharedArray, CuStaticSharedArray, sync_threads, active_mask, shfl_down_sync, shfl_xor_sync
 
 mutable struct State
     tid::Int
@@ -138,6 +138,39 @@ function CuDynamicSharedArray(::Type, n::Integer, off::Integer = 0)
     first + n <= length(ST.shared) || error("CUDA shim: shared array of $n elements at byte offset $off does not fit the $(length(ST.shared)) elements the launch asked for")
     return view(ST.shared, first + 1:first + n)
 end
+# threads run one at a time here, so no warp is ever fully active: the warp-atomic helpers take their plain atomic
+active_mask() = UInt32(0)
+
+# One shared array per declaration of a block: the threads of a block reach the declarations in the same order
+const STATIC = Dict{Int,Array{Float64}}()
+const NSTATIC = Dict{Int,Int}()   # declarations reached by each thread of the running block
+function CuStaticSharedArray(::Type, dims)
+    ST.chans === nothing && error("CUDA shim: a static shared array outside a launch of blocks")
+    n = (NSTATIC[ST.k] = get(NSTATIC, ST.k, 0) + 1)
+    return get!(() -> Base.zeros(Float64, dims), STATIC, n)
+end
+
+# A shuffle needs the values of all lanes: each lane stores its own, hands control back, and reads its partner's when the scheduler returns. It is not a
+# memory barrier, so it does not advance the phase that the ownership analysis reads
+const SHUFFLED = Dict{Tuple{Int,Int},Dict{Int,Any}}()   # (warp, number of the shuffle) => lane => value, of the running block
+const NSHUFFLE = Dict{Int,Int}()   # shuffles done by each thread of the running block
+function shuffle(val, partner)
+    ST.chans === nothing && error("CUDA shim: a shuffle outside a launch of blocks")
+    k = ST.k
+    lane = (k - 1) & 31
+    n = (NSHUFFLE[k] = get(NSHUFFLE, k, 0) + 1)
+    slot = get!(() -> Dict{Int,Any}(), SHUFFLED, ((k - 1) >> 5, n))
+    slot[lane] = val
+    put!(ST.chans[2][k], :shuffle)
+    take!(ST.chans[1][k])
+    from = partner(lane)
+    from > 31 && return val
+    haskey(slot, from) || error("CUDA shim: a shuffle that not every lane of the warp reaches")
+    return slot[from]
+end
+shfl_down_sync(mask, val, delta) = shuffle(val, lane -> lane + Int(delta))
+shfl_xor_sync(mask, val, delta) = shuffle(val, lane -> xor(lane, Int(delta)))
+
 function sync_threads()
     ST.chans === nothing && error("CUDA shim: sync_threads outside a launch with a two-dimensional block")
     k = ST.k
@@ -221,6 +254,7 @@ function launch(f, args::Tuple, th::Tuple, bl::Union{Integer,Tuple}, sh::Integer
     ORDER[] == :shuffled && Main.STADE.val_shuffle!(RNG[], blocks)
     for b in blocks
         ST.shared = Base.zeros(Float64, sh ÷ 8)
+        foreach(empty!, (STATIC, NSTATIC, SHUFFLED, NSHUFFLE))
         resume = [Channel{Nothing}(1) for _ in 1:n]
         paused = [Channel{Symbol}(1) for _ in 1:n]
         errs = Any[]
@@ -242,6 +276,7 @@ function launch(f, args::Tuple, th::Tuple, bl::Union{Integer,Tuple}, sh::Integer
             order = collect(1:n)
             ORDER[] == :descending && reverse!(order)
             ORDER[] == :shuffled && Main.STADE.val_shuffle!(RNG[], order)
+            barrier = false
             for k in order
                 alive[k] || continue
                 ST.k = k
@@ -255,10 +290,12 @@ function launch(f, args::Tuple, th::Tuple, bl::Union{Integer,Tuple}, sh::Integer
                 ST.bdim = nx
                 ST.gdim = nbx
                 put!(resume[k], nothing)
-                take!(paused[k]) === :done && (alive[k] = false)
+                reason = take!(paused[k])
+                reason === :done && (alive[k] = false)
+                reason === :sync && (barrier = true)
                 isempty(errs) || (ST.chans = nothing; ST.tid = 0; throw(errs[1]))
             end
-            ST.phase += 1
+            barrier && (ST.phase += 1)
         end
         ST.chans = nothing
     end
@@ -305,8 +342,9 @@ function analyze_detail(f, args)
     return nothing
 end
 
-# a launch that asks for shared memory runs as a block of th x 1 threads, so the barrier and the shared array work
-launch(f, args::Tuple, th::Integer, bl::Integer, sh::Integer) = sh > 0 ? launch(f, args, (th, 1), bl, sh) : launch_1d(f, args, th, bl)
+# a launch that asks for shared memory, or whose kernel shuffles or declares a static shared array, runs as a block of th x 1 threads
+launch(f, args::Tuple, th::Integer, bl::Integer, sh::Integer) = sh > 0 || blockwise(f) ? launch(f, args, (th, 1), bl, sh) : launch_1d(f, args, th, bl)
+blockwise(f) = occursin(r"shfl_|__stade_rb_|sync_threads|CuStaticSharedArray", string(Base.code_lowered(f)))
 
 function launch_1d(f, args::Tuple, th::Integer, bl::Integer)
     JSHIFT[] = 0
