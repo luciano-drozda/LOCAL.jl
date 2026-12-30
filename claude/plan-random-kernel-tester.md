@@ -1,6 +1,6 @@
 # Implementation plan: random-kernel tester for STADE
 
-Status: steps 1 to 3 are done (v0.16.0). The wrong gradient that step 3 found is fixed (v0.16.1), and its two crashes are fixed (v0.16.2). The work on the crashes found one more wrong gradient, which is fixed (v0.16.3). Step 4, the `ownership` oracle, is done (v0.17.0). It found one defect in the GPU code, which is fixed (v0.17.1). Steps 5 to 7 are not started.
+Status: steps 1 to 3 are done (v0.16.0). The wrong gradient that step 3 found is fixed (v0.16.1), and its two crashes are fixed (v0.16.2). The work on the crashes found one more wrong gradient, which is fixed (v0.16.3). Step 4, the `ownership` oracle, is done (v0.17.0). It found one defect in the GPU code, which is fixed (v0.17.1). Step 5, the acceptance test, is done (v0.17.2). The tester found all four defects. Steps 6 and 7 are not started.
 
 ## 1. Goal
 
@@ -237,6 +237,32 @@ A tester that never fails proves nothing. The repository history gives four real
 | Two GPU threads write one element | `db31ada` | `ownership` |
 
 If the tester misses a defect, the grammar or an oracle is too weak. Correct it before step 7. Do not write a special case for the old defect.
+
+### Results of step 5
+
+The tester needed no change. One run on `rome` used the same 6000 seeds on four versions: the three old versions and `1f5ad57`, which fixes the fourth defect. An old version also has defects that later versions fix. So a row counts for a defect only when it fails on the old version and not on the version that fixes it.
+
+| Defect | Compared versions | Rows that count | Seeds | Oracle |
+|---|---|---|---|---|
+| `fuse_ii_loops` reorders dependent iterations | `5f791f0`, `10a8c86` | the fused configurations | 315 | `adjoint_fd`, `gpu_fd` |
+| An integer is read before the block assigns it | `10a8c86`, `db31ada` | `adjoint` | 276 | `adjoint_fd`, `state` |
+| The split adjoint loses a reassigned scalar argument | `10a8c86`, `db31ada` | `split`, when `adjoint` passes | 50 | `adjoint_fd` |
+| Two GPU threads write one element | `db31ada`, `1f5ad57` | the GPU configurations | 75 | `ownership` |
+
+The shortest failing kernels of each defect show its cause:
+
+- Fusion: each iteration writes `z[1]`.
+- Integer read: `p1 = o1 + 1` comes before `o1 = mod(i, n)`.
+- Split adjoint: `c = sin(c * b[1])` changes a scalar argument.
+- Two threads: the index is `div(i - 1, 2) + 1`.
+
+Limits:
+
+- Only 7 of the 75 seeds of the fourth defect give `wrong`. In these, the primal adds into the shared element. The other 68 seeds give `shared_primal`, because the primal writes the element twice. `shared_primal` does not fail the suite. `validate_plain_write_gate.jl` covers that case.
+- A fixed set of 60 seeds is a weak guard for a rare defect. From the rates above, the chance that it holds a failing seed is about 40 % for the split adjoint and 7 % for the fourth defect. The long run on `rome` is the guard for such defects.
+- The run used Julia 1.11.9. Another Julia version draws other kernels from the same seeds.
+
+To run one old version again: write it to a file with `git show 5f791f0:src/STADE.jl`, then set `STADE_SRC` to that file and run `random_run.jl`.
 
 ## 12. Risks
 
