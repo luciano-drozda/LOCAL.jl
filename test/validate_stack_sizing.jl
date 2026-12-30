@@ -4,8 +4,6 @@
 # the one the kernel has (BoundsError, or a wrong gradient with no error), and the sizing function reads a scalar that it did not rebuild (UndefVarError).
 #   - units: each kernel is either right in every mode (adjoint and split against differences of the primal, HVP against differences of the tangent), or
 #     keep_push_pop = false refuses it and names the scalar.
-#   - estimate: the sizing function of a kernel with a nested ragged loop runs. Only that function is called: the gradient of this nest has an open
-#     defect (random-defects/two_retired_bounds_nested.jl).
 #   - SABOTAGE: each rule of the sizing analysis, removed.
 #   julia validate_stack_sizing.jl
 include(joinpath(@__DIR__, "sabotage_run.jl"))
@@ -21,6 +19,7 @@ ss_kernels() = [
     # a scalar that the sizing function cannot rebuild
     "half a scalar, unused by any size" => ("a, b, y, z, idx, n", "for i = 1:n\n u = y[i]\n u = sin(u)\n z[i] = u * a[i]\n end\n for i = 1:n\n q = idx[i]\n for j = 1:q\n z[i] = z[i] + b[j]\n end\n end", nothing),
     "a chain from an array read, beside a ragged loop" => ("a, b, y, z, n", "for i = 1:n\n u = y[i]\n v = sin(u)\n w = v * v\n z[i] = w * a[i]\n end\n for i = 1:n\n q = div(n, 2)\n for j = 1:q\n z[i] = sin(z[i]) * b[j]\n end\n end", nothing),
+    "half a scalar in a nested ragged loop" => ("b, y, z, n", "for t = 1:2\n for i = 1:n\n u = y[i]\n u = sin(u)\n z[i] = u * z[i]\n w = mod(i, 3) + 1\n for k = 1:w\n q = mod(k, 2) + 1\n for j = 1:q\n z[j] = sin(z[j]) * b[k]\n end\n end\n end\n end", nothing),
     "a bound read once from an array never written" => ("b, z, idx, n", "c = idx[1]\n for i = 1:n\n for j = 1:c\n z[i] = sin(z[i]) * b[j]\n end\n end", nothing),
     "a name from an array, then from the arguments" => ("b, z, idx, n", "for i = 1:n\n q = idx[i]\n z[q] = sin(z[q]) * b[i]\n end\n for i = 1:n\n q = div(n, 2)\n for j = 1:q\n z[i] = sin(z[i]) * b[j]\n end\n end", nothing),
     "a bound built in two steps from an array" => ("b, z, idx, n", "for i = 1:n\n q = 0\n q = q + idx[i]\n for j = 1:q\n z[i] = sin(z[i]) * b[j]\n end\n end", :q),
@@ -28,18 +27,6 @@ ss_kernels() = [
     "a bound set in a nested loop" => ("b, z, n", "for i = 1:n\n q = 1\n for k = 1:n\n q = k\n end\n for j = 1:q\n z[i] = sin(z[i]) * b[j]\n end\n end", :q),
     "a bound set under a condition on a written array" => ("b, z, idx, n", "idx[1] = idx[1] + 5\n for i = 1:n\n q = 1\n if idx[1] > 4\n q = 3\n end\n for j = 1:q\n z[i] = sin(z[i]) * b[j]\n end\n end", :q),
 ]
-
-ss_estimate() = ("b, y, z, n", "for t = 1:2\n for i = 1:n\n u = y[i]\n u = sin(u)\n z[i] = u * z[i]\n w = mod(i, 3) + 1\n for k = 1:w\n q = mod(k, 2) + 1\n for j = 1:q\n z[j] = sin(z[j]) * b[k]\n end\n end\n end\n end")
-
-# the sizing function returns its stacks
-function ss_estimate_runs()
-    (args, body) = ss_estimate()
-    out = STADE.stade_adjoint(Base.remove_linenums!(Meta.parse(aa_source(args, body))); keep_push_pop = false)
-    init = Core.eval(Module(), out.initstacks)
-    inputs = Any[a === :n ? 4 : zeros(4) for a in out.initstacks.args[1].args[2:end]]
-    Base.invokelatest(init, inputs...)
-    return true
-end
 
 # the failures of one kernel, one text each
 function ss_check(args::String, body::String, named)
@@ -65,8 +52,6 @@ function validate_stack_sizing(; phases = (:units, :sabotage))
             wrong = try Base.invokelatest(ss_check, args, body, named) catch e; e isa InterruptException && rethrow(); [first(split(sprint(showerror, e), '\n'))] end
             check(isempty(wrong), label * (named === nothing ? "" : " (refused)") * (isempty(wrong) ? "" : ": " * join(wrong, ", ")))
         end
-        runs = try Base.invokelatest(ss_estimate_runs) catch e; e isa InterruptException && rethrow(); sprint(showerror, e) end
-        check(runs === true, "the estimate of a nested ragged loop runs" * (runs === true ? "" : ": " * first(runs, 120)))
     end
     if :sabotage in phases
         println("-- sabotage")
@@ -75,7 +60,7 @@ function validate_stack_sizing(; phases = (:units, :sabotage))
                   "step = agen_substitute_vars(f.step, subst))) for f in inner_ctx])\n        local_position = agen_substitute_vars(local_position, subst)", "a scalar bound `i` beside a loop `i`"),
                  ("a bound that reads the variable of a loop around is accepted", "union(intersect(reads, unknown), intersect(reads, loopvars))", "intersect(reads, unknown)", "a triangle, and `i` is set once before it"),
                  ("every scalar assignment is replayed", "agen_replayed(layout, body, idx) = !((objectid(body), idx) in layout.skip)", "agen_replayed(layout, body, idx) = true", "half a scalar, unused by any size"),
-                 ("the estimate pass reads what it did not rebuild", "return (vcat(decls, agen_drop_undefined_reads(body, defined)), total_of)", "return (vcat(decls, body), total_of)", "estimate"),
+                 ("the estimate pass reads what it did not rebuild", "return (vcat(decls, agen_drop_undefined_reads(body, defined)), total_of)", "return (vcat(decls, body), total_of)", "half a scalar in a nested ragged loop"),
                  ("a nested loop of a block counts as replayed", "union!(unknown, in_block || !isempty(lost) ? assigned : exit)", "union!(unknown, exit)", "a bound set in a nested loop"),
                  ("a condition on a written array is trusted", "blind = !isempty(lost) || !isempty(intersect(reads, ctx.written))", "blind = !isempty(lost)", "a bound set under a condition on a written array"),
                  ("a scalar read once from an array has no value", "derived ? delete!(unknown, stmt.lhs) : push!(unknown, stmt.lhs)", "push!(unknown, stmt.lhs)", "a bound read once from an array never written")]
@@ -94,9 +79,6 @@ function validate_stack_sizing(; phases = (:units, :sabotage))
                         label == target || continue
                         wrong = try Base.invokelatest(ss_check, args, body, named) catch e; [sprint(showerror, e)] end
                         isempty(wrong) || println("FAIL  ", label)
-                    end
-                    if target == "estimate"
-                        try Base.invokelatest(ss_estimate_runs) catch e; println("FAIL  estimate") end
                     end
                     println("RESULT 0")
                 """

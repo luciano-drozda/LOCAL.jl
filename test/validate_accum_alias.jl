@@ -32,6 +32,9 @@ aa_apart() = [
 
 aa_source(args, body) = "function aa($args)\n $body\n return nothing\nend"
 
+# keep_push_pop = false refuses a kernel whose stacks it cannot size (the triangular one, and each one with a `while`)
+aa_refused(e) = any(p -> occursin(p, sprint(showerror, e)), ("cannot size", "closed-form size"))
+
 # the failures of one kernel, one text each
 function aa_check(args::String, body::String)
     expr = Base.remove_linenums!(Meta.parse(aa_source(args, body)))
@@ -73,8 +76,7 @@ function aa_check(args::String, body::String)
         return STADE.val_flatten(kernel, g)
     end
     for kpp in (true, false), fuse in (false, true)
-        # keep_push_pop = false refuses a kernel whose stacks it cannot size (the triangular one)
-        out = try STADE.stade_adjoint(expr; keep_push_pop = kpp, fuse_ii_loops = fuse) catch e; occursin("cannot size", sprint(showerror, e)) || rethrow(); continue end
+        out = try STADE.stade_adjoint(expr; keep_push_pop = kpp, fuse_ii_loops = fuse) catch e; aa_refused(e) || rethrow(); continue end
         fn = Core.eval(mod, out.adjoint); init = Core.eval(mod, out.initstacks)
         vals, seed = fresh()
         call = STADE.val_adjoint_call_args(kernel.sig, ints, vals, seed, stacks_of(init, stack_names(out.initstacks), vals))
@@ -88,7 +90,7 @@ function aa_check(args::String, body::String)
         near(got, hv, 1e-4) || push!(bad, "hvp kpp=$kpp fuse=$fuse")
     end
     # the split adjoint refuses a kernel whose stacks it cannot size (the triangular one), as keep_push_pop = false does
-    split_out = try STADE.stade_adjoint_split(expr) catch e; occursin("cannot size", sprint(showerror, e)) || rethrow(); nothing end
+    split_out = try STADE.stade_adjoint_split(expr) catch e; aa_refused(e) || rethrow(); nothing end
     if split_out !== nothing
         init = Core.eval(mod, split_out.initstacks); fwd = Core.eval(mod, split_out.forward); bwd = Core.eval(mod, split_out.backward)
         carry = split_out.carry_init === nothing ? () : Base.invokelatest(Core.eval(mod, split_out.carry_init))

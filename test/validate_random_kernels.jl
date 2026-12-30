@@ -20,7 +20,8 @@ end
 # (name, configuration, oracle) of every failure of the adopted kernels
 function rk_corpus(dirs = [joinpath(@__DIR__, d) for d in ("random-corpus", "random-defects")])
     out = Tuple{String,String,String}[]
-    for dir in dirs, f in sort(readdir(dir))
+    # git keeps no empty folder: with no open defect, random-defects/ is absent
+    for dir in filter(isdir, dirs), f in sort(readdir(dir))
         endswith(f, ".jl") || continue
         ex = only(x for x in Meta.parseall(read(joinpath(dir, f), String)).args if x isa Expr && x.head === :function)
         r = Base.invokelatest(rk_check, Base.remove_linenums!(ex), 1)

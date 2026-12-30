@@ -5072,6 +5072,51 @@ function agen_tripcount_bound_vars(stmt, reassigned)
     return sort!([bv for bv in bound_vars if bv in reassigned]; by = string)
 end
 
+# The reverse sweep takes a saved value before it replays a loop, and the replay takes what the loop body saved. On a push!/pop! stack the value of the
+# loop has to sit above those, so its push goes after the body's pushes. The two functions below say when the body saves on the same stack.
+# true when a loop in `body`, at any depth, pushes a loop bound
+function agen_body_pushes_bound(body, reassigned)
+    for st in body
+        st.kind == :for && !isempty(agen_tripcount_bound_vars(st, reassigned)) && return true
+        st.kind in (:for, :while) && agen_body_pushes_bound(st.body, reassigned) && return true
+        st.kind == :if && (agen_body_pushes_bound(st.then, reassigned) || agen_body_pushes_bound(st.els, reassigned)) && return true
+    end
+    return false
+end
+
+# true when a `while` in `body`, at any depth, pushes the carried integer `v`
+function agen_body_carries(body, v, kinds, itbr)
+    for st in body
+        st.kind == :while && v in snap_while_carried_ints(st.body, kinds, itbr) && return true
+        st.kind in (:for, :while) && agen_body_carries(st.body, v, kinds, itbr) && return true
+        st.kind == :if && (agen_body_carries(st.then, v, kinds, itbr) || agen_body_carries(st.els, v, kinds, itbr)) && return true
+    end
+    return false
+end
+
+# Saves the reassigned bounds of the loop `body[idx]` in `exprs`, ahead of the loop. Returns the pushes that go after the loop instead. An indexed
+# write has its own place in the stack, so it always goes ahead.
+function agen_save_bounds!(exprs, body, idx, reassigned, stacks, ectx)
+    stmt = body[idx]
+    late = Any[]
+    for bv in agen_tripcount_bound_vars(stmt, reassigned)
+        nm = stacks[(:tripcount, bv)]
+        key = agen_site_key(body, idx, bv)
+        if !(agen_use_stack_push(ectx, nm) && agen_body_pushes_bound(stmt.body, reassigned))
+            agen_emit_push!(exprs, nm, bv, ectx, key)
+            continue
+        end
+        value = bv
+        # the body changes the bound, so keep the value that the loop header read
+        if bv in agen_collect_reassigned(stmt.body, true)
+            value = Symbol("__trip_", bv, "_", agen_while_tag(body, idx))
+            push!(exprs, Expr(:(=), value, bv))
+        end
+        agen_emit_push!(late, nm, value, ectx, key)
+    end
+    return late
+end
+
 # A :for statement's own lo/hi/step free variables, factored out so agen_tier_b_walk's
 # detection and agen_layout_walk!'s taint-marking can never drift apart on what counts as
 # this loop's bound variables -- they must agree exactly, since taint-marking implements
@@ -7006,9 +7051,7 @@ function agen_forward_body(body, kinds, active_map, value_needed, reassigned, st
                 vn_local = Set(v for v in intersect(value_needed, union(local_names, redvars)) if get(active_map, v, false))
                 loop_value_needed = setdiff(value_needed, vn_local)
                 loop_ectx = agen_ii_override_ectx(ectx, stmt.body, vn_local)
-                for bv in agen_tripcount_bound_vars(stmt, reassigned)
-                    agen_emit_push!(exprs, stacks[(:tripcount, bv)], bv, ectx, agen_site_key(body, idx, bv))
-                end
+                late = agen_save_bounds!(exprs, body, idx, reassigned, stacks, ectx)
                 push!(ectx.loop_ctx, agen_frame(stmt, ectx.layout))
                 inner = agen_forward_body(stmt.body, kinds, active_map, loop_value_needed, reassigned, stacks, exempt;
                                            ectx = loop_ectx,
@@ -7016,6 +7059,7 @@ function agen_forward_body(body, kinds, active_map, value_needed, reassigned, st
                                            unsafe = unsafe)
                 pop!(ectx.loop_ctx)
                 push!(exprs, emit_forloop(stmt.var, stmt.lo, stmt.hi, stmt.step, inner))
+                append!(exprs, late)
             else
                 loop_value_needed = value_needed
                 loop_ectx = ectx
@@ -7026,9 +7070,7 @@ function agen_forward_body(body, kinds, active_map, value_needed, reassigned, st
                     loop_value_needed = setdiff(value_needed, vn_red)
                     loop_ectx = agen_ii_override_ectx(ectx, stmt.body, vn_red)
                 end
-                for bv in agen_tripcount_bound_vars(stmt, reassigned)
-                    agen_emit_push!(exprs, stacks[(:tripcount, bv)], bv, ectx, agen_site_key(body, idx, bv))
-                end
+                late = agen_save_bounds!(exprs, body, idx, reassigned, stacks, ectx)
                 push!(ectx.loop_ctx, agen_frame(stmt, ectx.layout))
                 inner = agen_forward_body(stmt.body, kinds, active_map, loop_value_needed, reassigned, stacks, exempt;
                                            ectx = loop_ectx,
@@ -7036,6 +7078,7 @@ function agen_forward_body(body, kinds, active_map, value_needed, reassigned, st
                                            unsafe = unsafe)
                 pop!(ectx.loop_ctx)
                 push!(exprs, emit_forloop(stmt.var, stmt.lo, stmt.hi, stmt.step, inner))
+                append!(exprs, late)
             end
         elseif stmt.kind == :while
             # The whole feature in one place. A `while` states no trip count,
@@ -7047,7 +7090,7 @@ function agen_forward_body(body, kinds, active_map, value_needed, reassigned, st
             # pair never share one. The push is AFTER the loop, because the
             # total is not known until it ends. That is the reason
             # :whilecount does not share :tripcount's stack, whose pushes
-            # happen before their loops.
+            # come mostly before their loops.
             cnt = agen_whilecount_var(body, idx)
             push!(exprs, Expr(:(=), cnt, 0))
             inner = Any[]
@@ -7056,13 +7099,24 @@ function agen_forward_body(body, kinds, active_map, value_needed, reassigned, st
             # actually used. Pushing after the update would record the NEXT
             # iteration's value.
             carried = sort(collect(snap_while_carried_ints(stmt.body, kinds, agen_itbr_vars(stacks))))
+            # a `while` in the body that saves the same integer takes its own values first: this push then goes to the end of the iteration
+            late = Any[]
             for cv in carried
-                agen_emit_push!(inner, stacks[(:whilecarry, cv)], cv, ectx, agen_site_key(body, idx, cv))
+                nm = stacks[(:whilecarry, cv)]
+                key = agen_site_key(body, idx, cv)
+                if agen_body_carries(stmt.body, cv, kinds, agen_itbr_vars(stacks))
+                    top = Symbol("__top_", cv, "_", agen_while_tag(body, idx))
+                    push!(inner, Expr(:(=), top, cv))
+                    agen_emit_push!(late, nm, top, ectx, key)
+                else
+                    agen_emit_push!(inner, nm, cv, ectx, key)
+                end
             end
             append!(inner, agen_forward_body(stmt.body, kinds, active_map, value_needed, reassigned, stacks, exempt;
                                        ectx = ectx,
                                        lin_body = lin_body === nothing ? nothing : lin_body[idx].body,
                                        unsafe = unsafe))
+            append!(inner, late)
             push!(inner, Expr(:(=), cnt, Expr(:call, :+, cnt, 1)))
             push!(exprs, emit_while(stmt.cond, inner))
             agen_emit_push!(exprs, stacks[(:whilecount, :count)], cnt, ectx, agen_site_key(body, idx))

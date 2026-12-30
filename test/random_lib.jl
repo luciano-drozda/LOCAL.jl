@@ -14,7 +14,7 @@ rk_shapes() = [:elem, :fused, :stencil, :reduce, :gather, :scatter_add, :scatter
 
 # what a run must see in accepted kernels: the shapes and the modifiers
 rk_wanted() = vcat(rk_shapes(), [:temps, :write_after_use, :fuse_changes, :time, :live_temp, :local_sum, :reversed, :stride, :two_reach, :self_read,
-                                    :if_wrap, :while_time, :outer_time, :scalar_across, :loopvar_scalar])
+                                    :if_wrap, :while_time, :outer_time, :scalar_across, :loopvar_scalar, :nested_bounds, :nested_while])
 
 # ---- generator ----
 
@@ -247,7 +247,14 @@ function rk_block_hard(rng, kind::Symbol, k::Int, st, features)
                                    Any[rk_for(:i, :(1:n), add(one(t), rhs([one(s2)])))])]
         return Any[rk_for(:i, :(1:n), :($p = idx[i]), rk_if(:($p > 1), Any[add(one(t), through([:($s1[$p]), one(s2)]))]))]
     elseif kind === :while_loop
-        f = form(4)
+        f = form(5)
+        # a while in a while, with an index that both carry
+        if f == 5
+            tag(:nested_while)
+            return Any[:($p = 1), :($o = 0), :($r = div(n, 1)),
+                       rk_while(:($o < 2), :($o = $o + 1), :($q = 0),
+                                rk_while(:($q < $r), :($q = $q + 1), add(:($t[$p]), rhs([:($s1[$q]), :($s2[$p])])), :($p = mod($p, n) + 1)))]
+        end
         f == 1 && return Any[:($o = div(n, 1)), :($q = 1), rk_while(:($q <= $o), add(:($t[$q]), rhs([:($s1[$q]), :($s2[$q])])), :($q = $q + 1))]
         # the trip count of these depends on the values
         f == 2 && return Any[:($o = div(n, 1)), :($u = abs($s1[1]) + 1.5), :($q = 0),
@@ -257,7 +264,7 @@ function rk_block_hard(rng, kind::Symbol, k::Int, st, features)
         return Any[:($o = div(n, 1)), :($u = c), :($q = 1), rk_while(:($q <= $o), :($u = sin($u + $s1[$q])), :($q = $q + 1)), add(:($t[1]), :($u * $s2[1]))]
     elseif kind === :nest
         # a loop in a loop that is not flattened
-        f = form(6)
+        f = form(7)
         inner(range, body...) = rk_for(:j, range, body...)
         f == 1 && return Any[rk_for(:i, :(1:n), :($w = 0.0), inner(:(1:n), :($w = $w + $(rhs([:($s1[j]), one(s2)])))), :($t[i] = sin($w)))]
         f == 2 && return Any[rk_for(:i, :(1:n), inner(:(1:i), add(one(t), rhs([:($s1[j]), one(s2)]))))]
@@ -273,6 +280,13 @@ function rk_block_hard(rng, kind::Symbol, k::Int, st, features)
             tag(:loopvar_scalar)
             return Any[rk_for(:k, :(1:2), rk_for(:i, :(1:n), :($t[i] = $(rhs([one(s1), one(t)])))), :(i = mod(k, n) + 1),
                               inner(:(1:i), add(:($t[j]), rhs([:($s1[j]), :($s2[j])]))))]
+        end
+        # a loop with a reassigned bound in another one
+        if f == 7
+            tag(:nested_bounds)
+            last = inner(:(1:$q), add(:($t[j]), rhs([:($s1[k]), :($s2[j])])))
+            rand(rng) < 0.3 && (last = rk_if(:($s2[k] > c), Any[last]); tag(:branch))
+            return Any[rk_for(:i, :(1:n), :($p = mod(i, n) + 1), rk_for(:k, :(1:$p), :($q = mod(k, $p) + 1), last))]
         end
         return Any[rk_for(:i, :(1:n), inner(:(1:n), add(:($t[j]), rhs([:($s1[i]), :($s2[j])]))))]
     else # :int_write

@@ -3200,6 +3200,7 @@ julia validate_exit_codes.jl             # every validator sets the exit code fr
 julia validate_random_kernels.jl         # random kernels on fixed seeds, and planted errors, about 13 minutes (v0.15.0)
 julia validate_accum_alias.jl            # accumulations that read their own target array (v0.16.1)
 julia validate_stack_sizing.jl           # stack sizes and positions of keep_push_pop = false (v0.16.2)
+julia validate_stack_order.jl            # order of the saved values of nested loops (v0.16.3)
 julia random_run.jl 1 500 OUTDIR         # random kernels on the seeds that you choose
 ```
 
@@ -3396,9 +3397,9 @@ This work also found a defect of the GPU stage: a loop that writes one element f
 
 **Open defects found by the tester (v0.16.0).** Each has one small kernel: the fixed one is in `test/random-corpus/`, and the open ones are in `test/random-defects/` with their failing rows in `random_known.tsv`. Other validators walk every `*-corpus` directory, so a kernel that does not work yet must not be in one. The worst one is fixed in v0.16.1. The other two are fixed in v0.16.2.
 
-**v0.16.2: stack sizes under `keep_push_pop = false`.** Two random kernels stopped with an error: `initstacks_*` replayed half of the assignments of a local scalar, or a scalar had the name of a loop variable. The second mechanism could also give a wrong gradient with no error. See IV.11 for the rules.
+**v0.16.3: the order of the saved values of nested loops.** The reverse sweep takes a saved value before it replays a loop, and the replay takes what the loop body saved. The forward sweep pushed two values before the body: a reassigned loop bound, and a carried integer at the top of a `while` iteration. When the body pushed on the same stack, the reverse sweep took a value of the inner loop for the outer one. The gradient was then wrong with no error, with default flags. It occurred with two nested loops with reassigned bounds, and with two nested `while` loops that carry one integer. Such a push now goes after the body (`agen_save_bounds!` and `agen_body_carries`). A branch flag already had this rule. Generated code changes only for a kernel that had the error. `validate_stack_order.jl` checks these shapes. A new kind of saved value must follow the same rule: push it after the body, or give each site its own place.
 
-**Open defect (found in v0.16.2): two nested loops with reassigned bounds.** The forward sweep pushes the trip count of each such loop before the loop. The backward sweep of the outer loop then pops a trip count of the inner loop. The gradient is wrong with no error, with default flags. The kernel is `test/random-defects/two_retired_bounds_nested.jl`. v0.16.1 has the same error.
+**v0.16.2: stack sizes under `keep_push_pop = false`.** Two random kernels stopped with an error: `initstacks_*` replayed half of the assignments of a local scalar, or a scalar had the name of a loop variable. The second mechanism could also give a wrong gradient with no error. See IV.11 for the rules.
 
 **v0.16.1: an accumulation that reads its own target array.** `a[i] = a[i] + a[1] * b[i]` gave a wrong adjoint and HVP with no error. The reverse sweep read `ab[i]` again after it updated `ab[1]`, and the two are one element at `i = 1`. It now reads a copy of `ab[i]`. The same error occurred with a gathered index (`a[j]` with `j = idx[i]`), with a sum into one element (`y[1] = y[1] + y[i] * b[i]`) and with a scatter that reads its target. `validate_accum_alias.jl` checks these shapes. The HVP check of the other validators compares with the adjoint, so it could not see the error.
 
