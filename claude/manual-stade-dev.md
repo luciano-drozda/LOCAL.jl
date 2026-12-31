@@ -3418,3 +3418,5 @@ One small difference is not fixed. In the batched-call route (`cublas_batched = 
 
 
 **v0.18.2: keep throwaway modules alive in a test.** `validate_gather_stencil.jl` often ended with a segmentation fault in Julia's type cache. The test builds functions in throwaway modules, and Julia then frees the modules. Now each gather test puts its modules in a global list. On the stencil test, 32 of 200 runs segfaulted before the change and 0 of 200 after it. Without the forced collections, 123 of 200 runs segfaulted. On the periodic test, 8 of 200 runs failed before the change and 0 of 200 after it. The cause inside Julia is not known. `STADE.jl` creates no module. When you write a test that builds a function with `Core.eval(Module(), ...)`, keep the module in a global list. A `GC.gc()` call does not replace the list.
+
+**v0.18.3: the cluster tools are in the repository.** `test/cluster/` holds the job builder for the full CPU suite, the GPU random-kernel job and a result reader. `test/cluster/README.md` tells how to run them. The GPU job is the only check that compiles random kernels for a GPU. Run it after a change to the GPU code.
