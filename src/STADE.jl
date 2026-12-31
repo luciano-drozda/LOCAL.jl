@@ -14473,18 +14473,19 @@ cgen_host_fname(name::Symbol, backend) = Symbol(string(name) * backend.suffix)
 
 # A scalar boxed into a 1-element device array (cgen_emit / jgen_emit) is still a bare name in the host code of a loop the splitter left sequential
 # (`h2b = h2b + f[i] * c`): CuArray + Float64, or a silent rebinding of the box to a Float64. Each host reference becomes `v[1]` under one allowscalar block;
-# a launch macro keeps the box as its argument.
+# a launch macro keeps the box as its argument, also the `launch = false` probe inside a condition.
 function cgen_host_box_refs(e, vars::Set{Symbol}, asc, inside::Bool = false)
     (isempty(vars) || asc === nothing) && return e
     e isa Expr || return e
-    sub(x) = x isa Symbol && x in vars ? Expr(:ref, x, 1) : x isa Expr ? Expr(x.head, Any[sub(a) for a in x.args]...) : x
-    uses(x) = x isa Symbol ? x in vars : x isa Expr && any(uses, x.args)
+    mname(x) = (nm = x.args[1]; nm isa Symbol ? string(nm) : nm isa Expr && nm.args[end] isa QuoteNode ? string(nm.args[end].value) : "")
+    launches(x) = x.head === :macrocall && mname(x) in ("@cuda", "@roc", "@metal", "@parallel_for")
+    sub(x) = x isa Symbol && x in vars ? Expr(:ref, x, 1) : x isa Expr && !launches(x) ? Expr(x.head, Any[sub(a) for a in x.args]...) : x
+    uses(x) = x isa Symbol ? x in vars : x isa Expr && !launches(x) && any(uses, x.args)
     wrap(x) = Expr(:macrocall, asc, nothing, x)
     h = e.head
     if h == :macrocall
-        nm = e.args[1]
-        nms = nm isa Symbol ? string(nm) : nm isa Expr && nm.args[end] isa QuoteNode ? string(nm.args[end].value) : ""
-        if nms in ("@cuda", "@roc", "@metal", "@parallel_for")
+        nms = mname(e)
+        if launches(e)
             # the launch keeps the box as the kernel's argument, but a grid expression (`blocks = ...`, `range = ...`) is computed on the host and
             # reads the VALUE: `div(cnt - 1, 1)` with `cnt` the box fails. Those keyword expressions read `v[1]`, the launch runs under one allowscalar.
             any(a -> a isa Expr && a.head == :(=) && uses(a.args[2]), e.args) || return e

@@ -298,6 +298,24 @@ STADE refused `keep_push_pop = false` for about half of the checked kernels (145
 
 The full suite on `rome` passed 206 of 207 tasks. `validate_gather_stencil` failed in two runs, because a child process died two times with signal 11 and no Julia error. Each of its cases passed in at least one of the two runs. The cause of this fault is not known.
 
+### Random kernels on a V100 (v0.18.1)
+
+The stand-in does not compile the GPU code. So one job took seeds 100001 to 100840 to a V100. It compiled the CUDA adjoint and HVP of each accepted kernel and compared them with the CPU, at a small size and at a large size.
+
+| Result | Kernels |
+|---|---|
+| Accepted for the GPU | 392 |
+| Refused | 391 |
+| Skipped: no signal, too large, or the large inputs overflowed | 57 |
+| Did not compile | 13 |
+| Wrong values | 0 |
+
+A control with the row-sum code before v0.17.1 gave wrong values, so the job can see a race. All 13 kernels had one cause: the probe of a coarsened kernel got `cb[1]` for the box `cb`. The fix is in v0.18.1.
+
+A second job on the V100 confirmed the fix. The 13 kernels compiled and matched the CPU. The code before the fix did not compile any of them.
+
+The job was not added to the repository. Run it again after a large change to the GPU code.
+
 ## 12. Risks
 
 | Risk | Answer |

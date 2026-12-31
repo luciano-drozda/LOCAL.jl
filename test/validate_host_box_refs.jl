@@ -5,12 +5,23 @@
 # Since v0.5.33 the adjoint of phc_gs1d no longer keeps a host sweep: its residual-norm chain reaches no output, so it is not active, its pushes are gone and
 #   the reverse sweep runs as a serial kernel. No other kernel of the corpora keeps a boxed scalar accumulated on the host, so the real-code witness is
 #   host-box-corpus/hb_gs1d, phc_gs1d with the final squared residual written to an output, which keeps the chain active and the host sweep.
+# v0.18.1: the `launch = false` probe of a coarsened kernel sits in an `if` condition, and the rewrite gave it `cb[1]` for the box `cb`. CUDA then compiled
+#   the kernel for a number and failed. Found by a V100 run of random kernels; random-corpus/scalar_derivative_in_coarsened_loop is the witness.
 # Reads generated code. No device is used. The device check is the V100 run of hb_gs1d.
 include(joinpath(dirname(@__DIR__), "src", "STADE.jl"))
 
 hb_bare(e, vars, inlaunch = false) = e isa Symbol ? (!inlaunch && e in vars ? 1 : 0) :
     e isa Expr ? (e.head == :macrocall && any(a -> a isa Symbol && string(a) in ("@cuda", "@parallel_for") || a isa Expr && a.head == :. && string(a.args[end].value) in ("@cuda", "@parallel_for"), e.args[1:1]) ? 0 :
                   e.head == :ref && length(e.args) == 2 && e.args[1] in vars ? 0 : sum(hb_bare(a, vars) for a in e.args; init = 0)) : 0
+
+# the calls inside every `@cuda launch = false` of an expression
+function hb_probes(e, out = Any[])
+    e isa Expr || return out
+    e.head === :macrocall && occursin("@cuda", string(e.args[1])) && any(a -> a isa Expr && a.head === :(=) && a.args[1] === :launch, e.args) &&
+        push!(out, e.args[end])
+    foreach(a -> hb_probes(a, out), e.args)
+    return out
+end
 
 function validate_host_box_refs(; verbose = true)
     bad = 0; checks = 0
@@ -41,6 +52,29 @@ function validate_host_box_refs(; verbose = true)
     say(hb_bare(raw, vars) >= 3, "sabotage: detector missed the bare uses of the unrewritten form ($(hb_bare(raw, vars)))")
     say(STADE.cgen_host_box_refs(raw, Set{Symbol}(), asc) === raw, "empty box set must return the expression unchanged")
     say(STADE.cgen_host_box_refs(raw, vars, nothing) === raw, "no allowscalar macro must return the expression unchanged")
+    # a probe keeps the box; a host read beside it in the same condition does not
+    both = Meta.parse("""if n > 0 && let r = CUDA.registers(@cuda(launch = false, kern!(a, hb)))
+            r > hb
+        end
+        x = 1.0
+    end""")
+    t = string(STADE.cgen_host_box_refs(both, vars, asc))
+    say(occursin("kern!(a, hb)", t) && occursin("r > hb[1]", t), "a probe in a condition: $t")
+    only_probe = Meta.parse("""if CUDA.registers(@cuda(launch = false, kern!(a, hb))) > 0
+        x = 1.0
+    end""")
+    say(STADE.cgen_host_box_refs(only_probe, vars, asc) == only_probe, "a condition whose only use of the box is a probe changed")
+    # and in generated code, where coarsen = 2 makes the probes
+    pe = STADE.io_read_corpus_entry(joinpath(@__DIR__, "random-corpus", "scalar_derivative_in_coarsened_loop.jl"))
+    for mode in (:adjoint, :hvp)
+        g = mode == :hvp ? STADE.stade_hvp(pe; keep_push_pop = false) : STADE.stade_adjoint(pe; keep_push_pop = false)
+        bkc = STADE.cgen_backend_cuda()
+        pi_ = STADE.stade_gpu(g.initstacks, bkc; coarsen = 2)
+        pg = STADE.stade_gpu(mode == :hvp ? g.hvp : g.adjoint, bkc; coarsen = 2, init_hosts = Dict{Symbol,Expr}(pi_.host.args[1].args[1] => pi_.host))
+        probes = hb_probes(pg.host)
+        say(length(probes) >= 2, "$mode: no probe in the coarsened host, the check sees nothing")
+        say(all(call -> all(a -> a isa Symbol, call.args[2:end]), probes), "$mode: a probe passes something other than the argument: $probes")
+    end
     # generated code of the counted corpus: no bare use of a boxed scalar in any host function, on CUDA and on JACC
     bk = STADE.cgen_backend_cuda()
     seen_w = Set{String}()

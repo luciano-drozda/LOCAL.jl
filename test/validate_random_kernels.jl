@@ -27,10 +27,14 @@ function rk_corpus(dirs = [joinpath(@__DIR__, d) for d in ("random-corpus", "ran
     for dir in filter(isdir, dirs), f in sort(readdir(dir))
         endswith(f, ".jl") || continue
         ex = only(x for x in Meta.parseall(read(joinpath(dir, f), String)).args if x isa Expr && x.head === :function)
-        r = Base.invokelatest(rk_check, Base.remove_linenums!(ex), 1)
+        ex = Base.remove_linenums!(ex)
+        r = Base.invokelatest(rk_check, ex, 1)
         name = chopsuffix(f, ".jl")
         r.status === :ok || push!(out, (String(name), "-", string(r.status)))
         append!(out, [(String(name), x.config, x.oracle) for x in r.rows if x.result in (:wrong, :crash)])
+        # an even seed takes the other GPU options (coarsen = 2, forced reductions). Its inputs need not suit the kernel, so only the rows count
+        even = Base.invokelatest(rk_check, ex, 2; configs = [c for c in rk_configs() if c[1] in (:gpu, :gpu_hvp) || (c[1] === :adjoint && !c[2])])
+        append!(out, [(String(name), x.config, x.oracle) for x in even.rows if x.result in (:wrong, :crash)])
     end
     return out
 end
@@ -134,6 +138,7 @@ function validate_random_kernels(; n::Int = 60, phases = (:campaign, :corpus, :s
         device_second = [(:adjoint, false, false), (:gpu_hvp, false, false)]
         halved = ("function cgen_atomic_add(backend, target, other)\n",
                   "function cgen_atomic_add(backend, target, other)\n    other = Expr(:call, :*, 0.5, other)\n")
+        forced = [(:gpu, false, false)]
         # each case names the check that must see it, and a seed that did when the case was written: it is tried first
         cases = [
             ("the derivative of sin has the wrong sign", "return [Expr(:call, :cos, args[1])]", "return [der_neg(Expr(:call, :cos, args[1]))]",
@@ -156,6 +161,11 @@ function validate_random_kernels(; n::Int = 60, phases = (:campaign, :corpus, :s
              "function cgen_race_write_arrays(body::Vector{NamedTuple}, thread_var::Symbol)\n    return Set{Symbol}()\n", "ownership", device, 89),
             ("an atomic add of the GPU code adds half", halved..., "gpu_fd", device, 6),
             ("an atomic add of the GPU HVP adds half", halved..., "gpu_hvp_fd", device_second, 6),
+            # the defect of v0.18.1, put back: the probe of a coarsened kernel gets an element for the box
+            ("the probe of a kernel gets an element of a boxed scalar",
+             "x isa Expr && !launches(x) ? Expr(x.head, Any[sub(a) for a in x.args]...) : x\n    uses(x) = x isa Symbol ? x in vars : x isa Expr && !launches(x) && any(uses, x.args)",
+             "x isa Expr ? Expr(x.head, Any[sub(a) for a in x.args]...) : x\n    uses(x) = x isa Symbol ? x in vars : x isa Expr && any(uses, x.args)",
+             "run", forced, [270, 100674]),      # one seed for Julia 1.10 and one for 1.11: a seed gives another kernel there
         ]
         mktempdir() do tmp
             for (label, old, new, oracle, configs, hint) in cases
@@ -172,7 +182,7 @@ function validate_random_kernels(; n::Int = 60, phases = (:campaign, :corpus, :s
                     include($(repr(lib)))
                     for seed in vcat($hint, 1:300)
                         r = rk_seed(seed; configs = $(repr(configs)))
-                        any(x -> x.result === :wrong && x.oracle == $(repr(oracle)), r.rows) || continue
+                        any(x -> x.result in (:wrong, :crash) && x.oracle == $(repr(oracle)), r.rows) || continue
                         println("FAIL  seed ", seed)
                     end
                     println("RESULT 0")

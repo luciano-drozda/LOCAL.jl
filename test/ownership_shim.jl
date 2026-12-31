@@ -214,7 +214,20 @@ macro cuda(args...)
                 Expr(:tuple, map(esc, call.args[2:end])...), esc(th), esc(bl), esc(sh))
 end
 
+# the arguments of the last probe of each kernel method. CUDA.jl compiles the kernel for their types, so the probe must pass an array where the launch
+# passes one, and the same type for a number. Element types are not compared: a Float32 plan with a batched call probes with a Float64 array.
+# The key is the method: a test defines a kernel again, and a probe that no launch followed must not count for the new one
+const PROBED = IdDict{Any,Any}()
+argument_kind(x) = x isa AbstractArray ? AbstractArray : typeof(x)
+function check_probe(f, args::Tuple)
+    types = pop!(PROBED, first(methods(f)), nothing)
+    types === nothing || types == map(argument_kind, args) ||
+        error("CUDA shim: the probe of $(nameof(f)) passed $(types), its launch passes $(map(argument_kind, args))")
+    return nothing
+end
+
 function probe(f, args...)
+    PROBED[first(methods(f))] = map(argument_kind, args)
     push!(PROBES, string(nameof(f)))
     return FakeKernel(string(nameof(f)))
 end
@@ -241,6 +254,7 @@ function jacc_call(f, args::Tuple, jdims::Tuple, nx::Int, ny::Int)
 end
 
 function launch(f, args::Tuple, th::Tuple, bl::Union{Integer,Tuple}, sh::Integer; jdims = nothing)
+    check_probe(f, args)
     empty!(ST.log); empty!(ST.detail)
     JSHIFT[] = jdims === nothing ? 0 : length(jdims)
     LAUNCHES[] += 1
@@ -347,6 +361,7 @@ launch(f, args::Tuple, th::Integer, bl::Integer, sh::Integer) = sh > 0 || blockw
 blockwise(f) = occursin(r"shfl_|__stade_rb_|sync_threads|CuStaticSharedArray", string(Base.code_lowered(f)))
 
 function launch_1d(f, args::Tuple, th::Integer, bl::Integer)
+    check_probe(f, args)
     JSHIFT[] = 0
     empty!(ST.log)
     LAUNCHES[] += 1
