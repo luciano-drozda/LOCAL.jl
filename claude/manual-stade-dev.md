@@ -3197,11 +3197,12 @@ julia validate_battle_random.jl          # 200 random nests, four modes, against
 julia validate_battle_while.jl           # 200 random while bodies, against battle_known_while.tsv if it exists (v0.14.1)
 julia validate_corpus_gpu.jl             # live device parity -- needs a real GPU
 julia validate_exit_codes.jl             # every validator sets the exit code from its checks, seconds (v0.14.3)
-julia validate_random_kernels.jl         # random kernels on fixed seeds, and planted errors, about 21 minutes (v0.15.0)
+julia validate_random_kernels.jl         # random kernels on fixed seeds, and planted errors, about 25 minutes (v0.15.0)
 julia validate_accum_alias.jl            # accumulations that read their own target array (v0.16.1)
 julia validate_stack_sizing.jl           # stack sizes and positions of keep_push_pop = false (v0.16.2)
 julia validate_stack_order.jl            # order of the saved values of nested loops (v0.16.3)
 julia random_run.jl 1 500 OUTDIR         # random kernels on the seeds that you choose
+julia random_long.jl 200001 232000 OUTDIR  # the long run on new seeds with OUTDIR/report.md, on a many-core node (v0.18.0)
 ```
 
 `validate_zerotrip.jl` deletes the `.yaml` baselines it wrote. It draws every
@@ -3408,3 +3409,5 @@ This work also found a defect of the GPU stage: a loop that writes one element f
 **v0.17.0: the tester checks the GPU code.** For each random kernel, `random_lib.jl` now also builds the CUDA adjoint and HVP and runs them on `test/ownership_shim.jl`, the CPU shim. An element that two threads share gives `ownership`. A wrong value gives `gpu_fd`, `state` or `gpu_hvp_fd`. `validate_random_kernels.jl` plants two shared writes and two wrong values, and each one must be seen. The shim now has `active_mask()`, which returns 0: the warp-atomic helpers then take their plain atomic. The check covers kernels that accept `keep_push_pop = false`, and it does not replace a V100 run. When the primal itself writes one element from two iterations, the result is `shared_primal` and not a failure. STADE runs a flattened loop as one thread for each iteration, also when a plain write collides (`a[i + j - 1] = …`). The values then depend on the thread order, and STADE gives no error.
 
 **v0.17.1: a saved value and a shared element give one thread.** A flattened loop adds to `y[i]` (a row sum), and an earlier statement reads `y` nonlinearly. The adjoint saved the old `y[i]` in the kernel that added to it, so the atomic add became a plain store. The restore had the same fault. On a V100 the gradient was wrong by 62% to 100%, with no error. Now `cgen_stacked_shared_arrays` looks for a loop that saves or restores an element which two iterations share. It runs the index arithmetic with three sets of sample sizes, and the element must be shared in each set. Such a loop runs in one thread. No existing kernel changed its GPU code. The cost is speed: at `n = m = 1024` the flat row sum takes 579 ms, and two nested loops take 1.5 ms. Write such a sum as two nested loops. The sample sizes cannot prove that an index is one-to-one: they only find indices that collide for each set.
+
+**v0.18.0: the long run and the old defects.** `test/random_long.jl` runs new seeds in child processes and writes `report.md`. For each group of seeds with the same failures, the report prints the shortest kernel. There is no reducer. `test/random-corpus/` now holds one kernel for each of four old defects, and each one fails on its old version. When you fix a defect that the tester found, add its shortest kernel there.

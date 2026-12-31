@@ -7,9 +7,11 @@
 #   - corpus: the kernels that the tester found, kept by hand. Each one of random-corpus/ (fixed) passes, and each one of random-defects/ (open) fails as its
 #     rows of random_known.tsv say. The other validators walk every *-corpus directory, so a kernel that does not work yet must not be in one.
 #   - runner: a process that dies gives `died` for its seed.
+#   - long: the long run (random_long.jl) merges its child processes, and its report shows a kernel for a planted failure.
 #   - sabotage: each planted error makes the named check fail on some seed.
 isdefined(Main, :sab_read) || include(joinpath(@__DIR__, "sabotage_run.jl"))
 include(joinpath(@__DIR__, "random_run.jl"))
+include(joinpath(@__DIR__, "random_long.jl"))
 isdefined(Main, :STADE) || include(joinpath(@__DIR__, "..", "src", "STADE.jl"))
 include(joinpath(@__DIR__, "random_lib.jl"))      # here to choose the fixed seeds; the checks run in child processes
 
@@ -62,7 +64,7 @@ rk_colliding() = Base.remove_linenums!(:(function rk(a, y, n, m)
     return nothing
 end))
 
-function validate_random_kernels(; n::Int = 60, phases = (:campaign, :corpus, :shared, :runner, :sabotage))
+function validate_random_kernels(; n::Int = 60, phases = (:campaign, :corpus, :shared, :runner, :long, :sabotage))
     bad = 0
     check(ok, msg) = (println(rpad(ok ? "ok" : "FAIL", 6), msg); ok || (bad += 1))
     if :campaign in phases
@@ -104,6 +106,22 @@ function validate_random_kernels(; n::Int = 60, phases = (:campaign, :corpus, :s
             write(dies, read(real, String) * "\nSTADE.eval(:(stade_tangent(e::Expr) = ccall(:raise, Cint, (Cint,), 9)))\n")
             c = rk_campaign([1, 2], joinpath(tmp, "out"); src = dies)
             check(c.died == [1, 2] && length(rk_failures(c)) == 2, "a process that dies gives `died` for its seed, and the next seed runs")
+        end
+    end
+    if :long in phases
+        println("-- long")
+        mktempdir() do tmp
+            clean = joinpath(tmp, "clean")
+            n = rk_long(1, 6, clean; src = real, jobs = 2, block = 3)
+            report = read(joinpath(clean, "report.md"), String)
+            check(n == 0 && occursin("(6 run)", report) && occursin("\nNone.", report), "the long run reports six seeds of two processes and no failure")
+            broken = joinpath(tmp, "STADE_broken.jl")
+            write(broken, read(real, String) * "\nSTADE.eval(:(stade_tangent(e::Expr) = error(\"planted\")))\n")
+            out = joinpath(tmp, "broken")
+            n = rk_long(1, 6, out; src = broken, jobs = 2, block = 3)
+            report = read(joinpath(out, "report.md"), String)
+            check(n > 0 && occursin("tangent: generate", report) && occursin("```julia\n# seed ", report) && occursin("function rk(", report),
+                  "the report of the long run shows a kernel for a planted failure")
         end
     end
     if :sabotage in phases

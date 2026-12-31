@@ -1,6 +1,6 @@
 # Implementation plan: random-kernel tester for STADE
 
-Status: steps 1 to 3 are done (v0.16.0). The wrong gradient that step 3 found is fixed (v0.16.1), and its two crashes are fixed (v0.16.2). The work on the crashes found one more wrong gradient, which is fixed (v0.16.3). Step 4, the `ownership` oracle, is done (v0.17.0). It found one defect in the GPU code, which is fixed (v0.17.1). Step 5, the acceptance test, is done (v0.17.2). The tester found all four defects. Steps 6 and 7 are not started.
+Status: steps 1 to 3 are done (v0.16.0). The wrong gradient that step 3 found is fixed (v0.16.1), and its two crashes are fixed (v0.16.2). The work on the crashes found one more wrong gradient, which is fixed (v0.16.3). Step 4, the `ownership` oracle, is done (v0.17.0). It found one defect in the GPU code, which is fixed (v0.17.1). Step 5, the acceptance test, is done (v0.17.2). The tester found all four defects. Steps 6 and 7 are done (v0.18.0). Step 6 is smaller than planned: there is no reducer.
 
 ## 1. Goal
 
@@ -97,8 +97,9 @@ The tester writes the small kernel, its input and the failed oracle to one file.
 
 | File | Content |
 |---|---|
-| `test/random_lib.jl` | Grammar, printer, inputs, oracles, reduction. Function prefix `rk_`. |
+| `test/random_lib.jl` | Grammar, printer, inputs, oracles. Function prefix `rk_`. |
 | `test/random_run.jl` | Command line: `FIRST_SEED LAST_SEED OUTDIR`. |
+| `test/random_long.jl` | The long run on new seeds, with a report. Command line: `FIRST_SEED LAST_SEED OUTDIR JOBS`. |
 | `test/validate_random_kernels.jl` | Fixed seeds for the suite. Sets its exit code. |
 | `test/random_known.tsv` | Known failures and refusal reasons. |
 | `test/ownership_shim.jl` | The CPU shim that runs the CUDA code. |
@@ -263,6 +264,39 @@ Limits:
 - The run used Julia 1.11.9. Another Julia version draws other kernels from the same seeds.
 
 To run one old version again: write it to a file with `git show 5f791f0:src/STADE.jl`, then set `STADE_SRC` to that file and run `random_run.jl`.
+
+### Results of steps 6 and 7
+
+Step 6 has no reducer. With many failing seeds, the shortest failing kernel already has a few lines and shows its cause. The report of the long run prints that kernel for each group of seeds with the same failures. Write a reducer when one failure gives only a long kernel.
+
+Step 7:
+
+- `random_long.jl` runs blocks of new seeds in child processes. The memory limit of the node sets the number of processes. It writes `report.md` and exits with 1 on a failure.
+- `validate_random_kernels.jl` checks the long run on six seeds, with and without a planted failure.
+- `random-corpus/` holds one kernel for each of the four old defects. Each one fails on its old version and passes now. So the suite finds these defects on each run, not only by chance.
+
+| Kernel in `random-corpus/` | Defect |
+|---|---|
+| `fused_loop_writes_one_element.jl` | `fuse_ii_loops` reorders dependent iterations |
+| `integer_read_before_assigned.jl` | An integer is read before the block assigns it |
+| `split_reassigned_scalar.jl` | The split adjoint loses a reassigned scalar argument |
+| `two_threads_add_to_halves.jl` | Two GPU threads write one element |
+
+To run the long run on a cluster node: `julia test/random_long.jl FIRST LAST OUTDIR`. Use seeds that no run had before.
+
+The first long run used seeds 100001 to 132000 on a `rome` node (v0.18.0, Julia 1.11.9). It took 6500 s with 71 processes.
+
+| Result | Seeds |
+|---|---|
+| Kernels checked | 29973 |
+| Skipped: no signal | 2001 |
+| Skipped: too large | 21 |
+| Skipped: not smooth | 5 |
+| Failures | 0 |
+
+STADE refused `keep_push_pop = false` for about half of the checked kernels (14505 without fusion). Each kernel with an integer counter, an integer write or a `while` loop had a refused configuration. So the GPU checks do not cover those shapes.
+
+The full suite on `rome` passed 206 of 207 tasks. `validate_gather_stencil` failed in two runs, because a child process died two times with signal 11 and no Julia error. Each of its cases passed in at least one of the two runs. The cause of this fault is not known.
 
 ## 12. Risks
 
