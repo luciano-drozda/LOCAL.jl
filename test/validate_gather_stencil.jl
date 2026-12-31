@@ -2,6 +2,10 @@ include(joinpath(@__DIR__, "sabotage_run.jl"))
 isdefined(Main, :STADE) || include(joinpath(@__DIR__, "..", "src", "STADE.jl"))
 using Random
 
+# Julia segfaults in its type cache after it frees a throwaway module that a test built a function in (cause inside Julia not identified).
+# Every such module goes into this list. Measured on this test: 32 of 200 runs segfaulted without the list, 0 of 200 with it.
+const GAT_KEEP = Module[]
+
 # The gather rewrite of a scatter loop (cgen_gather_*).
 #
 # An adjoint loop that adds into `xb[i + c]` for several literal offsets c can be rewritten so that a thread owns one element and adds the terms
@@ -249,6 +253,7 @@ function gat_run_unit(src::String; ns = (0, 1, 2, 3, 4, 5, 6, 9, 13, 20))
     gk2 = STADE.cgen_gather_stencil(gk, true)
     loops = count(s -> s.kind == :for, gk2.body)
     m1, m2 = Module(), Module()
+    push!(GAT_KEEP, m1, m2)
     f1 = Core.eval(m1, STADE.cgen_gather_function_expr(gk))
     f2 = Core.eval(m2, STADE.cgen_gather_function_expr(gk2))
     rng = GatherTestRNG(src)
@@ -265,8 +270,7 @@ function gat_run_unit(src::String; ns = (0, 1, 2, 3, 4, 5, 6, 9, 13, 20))
             worst = max(worst, maximum(abs.(r1[k] .- r2[k])))
         end
     end
-    # Without this, the unit run died with a segmentation fault (in Julia's type cache) on 3 of 4 runs once 22 cases had each defined a function in two
-    # anonymous modules; with it, 12 of 12 runs pass. The cause was not identified, and nothing in the generated code touches memory outside its arrays.
+    # this collection does not stop the crash by itself; it stays because the measured fix had it
     GC.gc()
     return loops, worst
 end
@@ -308,10 +312,10 @@ end"""
     ok = try
         gk = STADE.cgen_ingest(Meta.parse(src))
         gk2 = STADE.cgen_gather_stencil(gk, true)
-        m2 = Module()  # kept alive past the call
+        m2 = Module()
+        push!(GAT_KEEP, m2)
         f2 = Core.eval(m2, STADE.cgen_gather_function_expr(gk2))
         Base.invokelatest(f2, zeros(3), zeros(3), 3)
-        GC.@preserve m2 nothing
         count(s -> s.kind == :for, gk2.body) == 1
     catch
         false
@@ -583,6 +587,7 @@ function gat_run_fuse_unit(src::String; ns = (0, 1, 2, 3, 4, 5, 6, 9, 13, 20), n
     g1 = STADE.cgen_gather_stencil(gk, 1)
     g2 = STADE.cgen_gather_stencil(gk, 2)
     m0, m1, m2 = Module(), Module(), Module()
+    push!(GAT_KEEP, m0, m1, m2)
     f0 = Core.eval(m0, STADE.cgen_gather_function_expr(gk))
     f1 = Core.eval(m1, STADE.cgen_gather_function_expr(g1))
     f2 = Core.eval(m2, STADE.cgen_gather_function_expr(g2))

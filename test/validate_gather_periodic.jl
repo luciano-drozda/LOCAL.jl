@@ -11,6 +11,9 @@ include(joinpath(@__DIR__, "sabotage_run.jl"))
 isdefined(Main, :STADE) || include(joinpath(@__DIR__, "..", "src", "STADE.jl"))
 using Random
 
+# Julia segfaults in its type cache after it frees a throwaway module that a test built a function in (see validate_gather_stencil.jl).
+const GP_KEEP = Module[]
+
 gp_count_gather(body) = sum((s.kind == :for && startswith(string(s.var), "__gj_")) + (s.kind in (:for, :while) ? gp_count_gather(s.body) : s.kind == :if ? gp_count_gather(s.then) + gp_count_gather(s.els) : 0) for s in body; init = 0)
 gp_text(gk) = STADE.io_expr_to_source(STADE.cgen_gather_function_expr(gk))
 gp_count_mod(gk) = length(collect(eachmatch(r"mod\(", gp_text(gk))))
@@ -190,6 +193,7 @@ function gp_run(gk; level::Int = 3, reduce::Bool = true, ns = (0, 1, 2, 3, 4, 5,
     try
         g = Base.invokelatest(STADE.cgen_gather_stencil, gk, level)
         m0, m1 = Module(), Module()
+        push!(GP_KEEP, m0, m1)
         f0 = Core.eval(m0, STADE.cgen_gather_function_expr(gk))
         f1 = Core.eval(m1, STADE.cgen_gather_function_expr(g))
         rng = Random.Xoshiro(STADE.val_stable_seed(string(gk.name, level, reduce)))
@@ -219,12 +223,12 @@ function gp_adj_run(gk, lv::Int, reduce::Bool)
     local w::Float64 = 0.0
     try
         g = Base.invokelatest(STADE.cgen_gather_stencil, gk, lv)
-        # the modules are kept alive: a function of a collected module crashes the runtime
         m0, m1 = Module(), Module()
+        push!(GP_KEEP, m0, m1)
         f0 = Core.eval(m0, STADE.cgen_gather_function_expr(gk))
         f1 = Core.eval(m1, STADE.cgen_gather_function_expr(g))
         narr = length(gk.args) - 1
-        GC.@preserve m0 m1 for n in (1, 2, 3, 4, 5)
+        for n in (1, 2, 3, 4, 5)
             rng = Random.Xoshiro(n)
             base = [STADE.val_randn(rng, n^3 + 64 * n^2 + 64) for _ in 1:narr]  # stack arrays of an adjoint need up to a few dozen slots per cell
             a0 = Any[[copy(b) for b in base]..., n]
@@ -432,6 +436,7 @@ function gp_mod_checks()
             g = Base.invokelatest(STADE.cgen_gather_stencil, gk, 3)
             gp_set_reduce(false)
             m0, m1 = Module(), Module()
+            push!(GP_KEEP, m0, m1)
             f0 = Core.eval(m0, STADE.cgen_gather_function_expr(gk)); f1 = Core.eval(m1, STADE.cgen_gather_function_expr(g))
             worst = 0.0
             for n in (1, 2, 3, 4, 5, 8, 9)

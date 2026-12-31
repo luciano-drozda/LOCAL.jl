@@ -3416,3 +3416,5 @@ This work also found a defect of the GPU stage: a loop that writes one element f
 
 One small difference is not fixed. In the batched-call route (`cublas_batched = true`), the probe passes a user array where the launch passes the scratch array. In `Float32`, their element types differ. Both compile, so the only effect is that the register count comes from a `Float64` version of the kernel.
 
+
+**v0.18.2: keep throwaway modules alive in a test.** `validate_gather_stencil.jl` often ended with a segmentation fault in Julia's type cache. The test builds functions in throwaway modules, and Julia then frees the modules. Now each gather test puts its modules in a global list. On the stencil test, 32 of 200 runs segfaulted before the change and 0 of 200 after it. Without the forced collections, 123 of 200 runs segfaulted. On the periodic test, 8 of 200 runs failed before the change and 0 of 200 after it. The cause inside Julia is not known. `STADE.jl` creates no module. When you write a test that builds a function with `Core.eval(Module(), ...)`, keep the module in a global list. A `GC.gc()` call does not replace the list.
